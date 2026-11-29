@@ -20,10 +20,6 @@
 #include <zmk/rgb_underglow.h>
 #include <zmk/battery.h>
 
-#if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
-#include <zmk/split/central.h>
-#endif
-
 #include <zmk/activity.h>
 #include <zmk/usb.h>
 #include <zmk/event_manager.h>
@@ -54,8 +50,6 @@ enum rgb_underglow_effect {
     UNDERGLOW_EFFECT_BREATHE,
     UNDERGLOW_EFFECT_SPECTRUM,
     UNDERGLOW_EFFECT_SWIRL,
-    UNDERGLOW_EFFECT_BAT_LEFT,
-    UNDERGLOW_EFFECT_BAT_RIGHT,
     UNDERGLOW_EFFECT_NUMBER // Used to track number of underglow effects
 };
 
@@ -199,72 +193,108 @@ static void zmk_rgb_underglow_effect_swirl(void) {
     state.animation_step = state.animation_step % HUE_MAX;
 }
 
-static void zmk_rgb_underglow_effect_bat_left(void) {
-    // Get local battery level
-    uint8_t battery_level = zmk_battery_state_of_charge();
-
-    // Calculate color based on battery level
-    struct led_rgb battery_color = battery_to_color(battery_level);
-    struct led_rgb off_color = {.r = 0, .g = 0, .b = 0};
-
-    // Calculate how many LEDs to light up (progress bar style)
-    int leds_lit = (battery_level * STRIP_NUM_PIXELS + 50) / 100;
-
-    // Ensure at least 1 LED is lit if battery > 0%
-    if (battery_level > 0 && leds_lit == 0) {
-        leds_lit = 1;
-    }
-    if (leds_lit > STRIP_NUM_PIXELS) {
-        leds_lit = STRIP_NUM_PIXELS;
-    }
-
-    // Set all LEDs as progress bar
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
-        if (i < leds_lit) {
-            pixels[i] = battery_color;
-        } else {
-            pixels[i] = off_color;
+static void set_ext_power(bool enable) {
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
+    if (ext_power != NULL) {
+        int rc = enable ? ext_power_enable(ext_power) : ext_power_disable(ext_power);
+        if (rc != 0) {
+            LOG_ERR("Unable to %s EXT_POWER: %d", enable ? "enable" : "disable", rc);
         }
+    }
+#endif
+}
+
+/*
+ * Battery bar: for a few seconds after start-up, and whenever the keyboard becomes active
+ * again after being idle (CONFIG_ZMK_IDLE_TIMEOUT), each half shows its own charge as a bar
+ * over its six key columns, red (empty) to green (full). It is drawn over whatever the underglow is
+ * doing; afterwards the underglow effect continues, or the strip goes dark again.
+ */
+#define BATTERY_BAR_SHOW_MS 5000
+// Redrawn regularly: the first frame after switching EXT_POWER on can be lost while the
+// LEDs power up, and the charge reading may only arrive shortly after start-up.
+#define BATTERY_BAR_REFRESH_MS 100
+
+// Strip positions in the order the bar fills. On both halves LED 0 lights the thumb keys and
+// LEDs 1..6 each light a whole key column, from the inner column out to the pinky column; the
+// bar fills the columns from the pinky inwards.
+static const uint8_t battery_bar_leds[] = {6, 5, 4, 3, 2, 1};
+
+BUILD_ASSERT(ARRAY_SIZE(battery_bar_leds) <= STRIP_NUM_PIXELS,
+             "Battery bar uses more LEDs than the strip has");
+
+static bool battery_bar_active;
+static bool battery_bar_powered;
+static int64_t battery_bar_end_ms;
+
+static void battery_bar_draw(void) {
+    const int bar_len = ARRAY_SIZE(battery_bar_leds);
+    uint8_t level = zmk_battery_state_of_charge();
+
+    // 0 means no reading yet (right after start-up), so nothing is lit until one arrives.
+    int lit = level == 0 ? 0 : MAX(1, (level * bar_len + 50) / 100);
+    lit = MIN(lit, bar_len);
+
+    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+        pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
+    }
+    struct led_rgb color = battery_to_color(level);
+    for (int i = 0; i < lit; i++) {
+        pixels[battery_bar_leds[i]] = color;
+    }
+
+    int err = led_strip_update_rgb(led_strip, pixels, STRIP_NUM_PIXELS);
+    if (err < 0) {
+        LOG_ERR("Failed to update the RGB strip (%d)", err);
     }
 }
 
-static void zmk_rgb_underglow_effect_bat_right(void) {
-    // Get peripheral battery level
-    uint8_t battery_level = 0;
-#if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
-    int ret = zmk_split_central_get_peripheral_battery_level(0, &battery_level);
-    if (ret < 0) {
-        LOG_WRN("Failed to get peripheral battery level: %d", ret);
-        battery_level = 0;
-    }
-#endif
+static void battery_bar_work_handler(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(battery_bar_work, battery_bar_work_handler);
 
-    // Calculate color based on battery level
-    struct led_rgb battery_color = battery_to_color(battery_level);
-    struct led_rgb off_color = {.r = 0, .g = 0, .b = 0};
-
-    // Calculate how many LEDs to light up (progress bar style)
-    int leds_lit = (battery_level * STRIP_NUM_PIXELS + 50) / 100;
-
-    // Ensure at least 1 LED is lit if battery > 0%
-    if (battery_level > 0 && leds_lit == 0) {
-        leds_lit = 1;
-    }
-    if (leds_lit > STRIP_NUM_PIXELS) {
-        leds_lit = STRIP_NUM_PIXELS;
-    }
-
-    // Set all LEDs as progress bar
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
-        if (i < leds_lit) {
-            pixels[i] = battery_color;
-        } else {
-            pixels[i] = off_color;
+// Runs on the low-priority work queue, like the effect tick and the "off" blanking, so the
+// three never draw at the same time.
+static void battery_bar_work_handler(struct k_work *work) {
+    if (k_uptime_get() < battery_bar_end_ms) {
+        if (!battery_bar_powered) {
+            set_ext_power(true);
+            battery_bar_powered = true;
         }
+        battery_bar_draw();
+        k_work_schedule_for_queue(zmk_workqueue_lowprio_work_q(), &battery_bar_work,
+                                  K_MSEC(BATTERY_BAR_REFRESH_MS));
+        return;
     }
+
+    battery_bar_active = false;
+    battery_bar_powered = false;
+    if (state.on) {
+        return; // the effect tick draws the underglow again
+    }
+
+    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+        pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
+    }
+    led_strip_update_rgb(led_strip, pixels, STRIP_NUM_PIXELS);
+    set_ext_power(false);
+}
+
+int zmk_rgb_underglow_show_battery(void) {
+    if (!led_strip)
+        return -ENODEV;
+
+    battery_bar_end_ms = k_uptime_get() + BATTERY_BAR_SHOW_MS;
+    battery_bar_active = true;
+    k_work_reschedule_for_queue(zmk_workqueue_lowprio_work_q(), &battery_bar_work, K_NO_WAIT);
+
+    return 0;
 }
 
 static void zmk_rgb_underglow_tick(struct k_work *work) {
+    if (battery_bar_active) {
+        return;
+    }
+
     switch (state.current_effect) {
     case UNDERGLOW_EFFECT_SOLID:
         zmk_rgb_underglow_effect_solid();
@@ -277,12 +307,6 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
         break;
     case UNDERGLOW_EFFECT_SWIRL:
         zmk_rgb_underglow_effect_swirl();
-        break;
-    case UNDERGLOW_EFFECT_BAT_LEFT:
-        zmk_rgb_underglow_effect_bat_left();
-        break;
-    case UNDERGLOW_EFFECT_BAT_RIGHT:
-        zmk_rgb_underglow_effect_bat_right();
         break;
     }
 
@@ -316,6 +340,11 @@ static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_
 
         rc = read_cb(cb_arg, &state, sizeof(state));
         if (rc >= 0) {
+            // A saved effect that no longer exists (the old battery effects 4 and 5).
+            if (state.current_effect >= UNDERGLOW_EFFECT_NUMBER) {
+                state.current_effect = CONFIG_ZMK_RGB_UNDERGLOW_EFF_START;
+            }
+
             if (state.on) {
                 k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
             }
@@ -329,7 +358,12 @@ static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_
     return -ENOENT;
 }
 
-SETTINGS_STATIC_HANDLER_DEFINE(rgb_underglow, "rgb/underglow", NULL, rgb_settings_set, NULL, NULL);
+// Runs once all saved settings are loaded at start-up, so EXT_POWER restoring its saved
+// state cannot switch the LEDs off under the start-up battery bar.
+static int rgb_settings_commit(void) { return zmk_rgb_underglow_show_battery(); }
+
+SETTINGS_STATIC_HANDLER_DEFINE(rgb_underglow, "rgb/underglow", NULL, rgb_settings_set,
+                               rgb_settings_commit, NULL);
 
 static void zmk_rgb_underglow_save_state_work(struct k_work *_work) {
     settings_save_one("rgb/underglow/state", &state, sizeof(state));
@@ -372,6 +406,10 @@ static int zmk_rgb_underglow_init(void) {
         k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
     }
 
+#if !IS_ENABLED(CONFIG_SETTINGS)
+    zmk_rgb_underglow_show_battery();
+#endif
+
     return 0;
 }
 
@@ -413,6 +451,10 @@ int zmk_rgb_underglow_on(void) {
 }
 
 static void zmk_rgb_underglow_off_handler(struct k_work *work) {
+    if (battery_bar_active) {
+        return; // the battery bar blanks the strip when it ends
+    }
+
     for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
         pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
     }
@@ -426,14 +468,10 @@ int zmk_rgb_underglow_off(void) {
     if (!led_strip)
         return -ENODEV;
 
-#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
-    if (ext_power != NULL) {
-        int rc = ext_power_disable(ext_power);
-        if (rc != 0) {
-            LOG_ERR("Unable to disable EXT_POWER: %d", rc);
-        }
+    // While the battery bar is showing it keeps EXT_POWER on and switches it off when it ends.
+    if (!battery_bar_active) {
+        set_ext_power(false);
     }
-#endif
 
     k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), &underglow_off_work);
 
@@ -555,40 +593,6 @@ int zmk_rgb_underglow_change_spd(int direction) {
     return zmk_rgb_underglow_save_state();
 }
 
-int zmk_rgb_underglow_toggle_battery_indicator_left(void) {
-    if (!led_strip)
-        return -ENODEV;
-
-    // If already showing left battery effect, turn off
-    if (state.on && state.current_effect == UNDERGLOW_EFFECT_BAT_LEFT) {
-        return zmk_rgb_underglow_off();
-    }
-
-    // Otherwise, turn on and select left battery effect
-    if (!state.on) {
-        zmk_rgb_underglow_on();
-    }
-
-    return zmk_rgb_underglow_select_effect(UNDERGLOW_EFFECT_BAT_LEFT);
-}
-
-int zmk_rgb_underglow_toggle_battery_indicator_right(void) {
-    if (!led_strip)
-        return -ENODEV;
-
-    // If already showing right battery effect, turn off
-    if (state.on && state.current_effect == UNDERGLOW_EFFECT_BAT_RIGHT) {
-        return zmk_rgb_underglow_off();
-    }
-
-    // Otherwise, turn on and select right battery effect
-    if (!state.on) {
-        zmk_rgb_underglow_on();
-    }
-
-    return zmk_rgb_underglow_select_effect(UNDERGLOW_EFFECT_BAT_RIGHT);
-}
-
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_IDLE) ||                                          \
     IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_USB)
 struct rgb_underglow_sleep_state {
@@ -648,5 +652,18 @@ ZMK_SUBSCRIPTION(rgb_underglow, zmk_activity_state_changed);
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_USB)
 ZMK_SUBSCRIPTION(rgb_underglow, zmk_usb_conn_state_changed);
 #endif
+
+// Coming back from idle shows the battery bar. Each half has its own activity state, so a
+// half shows its bar when it is used again (the left half also counts right-half key presses).
+static int rgb_battery_bar_listener(const zmk_event_t *eh) {
+    const struct zmk_activity_state_changed *ev = as_zmk_activity_state_changed(eh);
+    if (ev != NULL && ev->state == ZMK_ACTIVITY_ACTIVE) {
+        zmk_rgb_underglow_show_battery();
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(rgb_battery_bar, rgb_battery_bar_listener);
+ZMK_SUBSCRIPTION(rgb_battery_bar, zmk_activity_state_changed);
 
 SYS_INIT(zmk_rgb_underglow_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
