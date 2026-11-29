@@ -7,7 +7,8 @@ manifest:
   projects:
     - name: zephyr
       remote: zmkfirmware
-      revision: v4.1.0+zmk-fixes
+      # Pinned to the v4.1.0+zmk-fixes branch head of 2026-08-13 for reproducible builds.
+      revision: 10ba6d0cb38bc3d258775d27982f707599320085
       clone-depth: 1
       import:
         name-blocklist:
