@@ -7,6 +7,8 @@
 
 /dts-v1/;
 #include <nordic/nrf52840_qiaa.dtsi>
+#include <common/nordic/nrf52840_uf2_boot_mode.dtsi>
+#include <zephyr/dt-bindings/regulator/nrf5x.h>
 #include <dt-bindings/led/led.h>
 #include <dt-bindings/zmk/matrix_transform.h>
 
@@ -68,9 +70,9 @@
         >;
     };
 
-    ext-power {
+    // Node name must match the old "EXT_POWER" label so the saved on/off state is kept.
+    EXT_POWER {
         compatible = "zmk,ext-power-generic";
-        label = "EXT_POWER";
         control-gpios = <&gpio0 13 GPIO_ACTIVE_HIGH>;
          init-delay-ms = <50>;
     };
@@ -90,6 +92,16 @@
 
 &adc {
     status = "okay";
+};
+
+// Was CONFIG_SOC_DCDC_NRF52X_HV (BOARD_ENABLE_DCDC_HV) before Zephyr 4.1.
+&reg0 {
+    status = "okay";
+};
+
+// Was CONFIG_SOC_DCDC_NRF52X (BOARD_ENABLE_DCDC) before Zephyr 4.1.
+&reg1 {
+    regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
 };
 
 &gpiote {

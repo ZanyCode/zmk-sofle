@@ -7,19 +7,13 @@ manifest:
       # Additional modules containing boards/shields/custom code can be listed here as well.
       # See:
       # - https://zmk.dev/docs/features/modules
-      # - https://docs.zephyrproject.org/3.5.0/develop/west/manifest.html#projects
-  #  - name: gpeye
-  #    url-base: https://github.com/GPeye
+      # - https://docs.zephyrproject.org/4.1.0/develop/west/manifest.html#projects
   projects:
-   # - name: mario-peripheral-animation
-   #   remote: gpeye
-   #    revision: main 
-    - name: eyelash_sofle
-      url: https://github.com/a741725193/zmk-sofle
-      revision: main
+    # ZanyCode/zmk: upstream ZMK main (Zephyr 4.1) plus the battery text and
+    # battery underglow behaviors.
     - name: zmk
       remote: zanycode
-      revision: main
+      revision: zephyr-4.1
       import: app/west.yml
   self:
-    path: boards
+    path: config

@@ -7,5 +7,6 @@ on:
 
 jobs:
   build:
-    uses: zmkfirmware/zmk/.github/workflows/build-user-config.yml@main
+    # Same ZMK revision as config/west.yml, so CI uses the matching build container.
+    uses: ZanyCode/zmk/.github/workflows/build-user-config.yml@zephyr-4.1
 

@@ -187,6 +187,17 @@
         };
     };
 
+    // Holding both layer thumbs (&mo 1 + &mo 2) opens the system layer.
+    // Pressing both thumbs at the same instant still fires the toggle_gaming combo instead.
+    conditional_layers {
+        compatible = "zmk,conditional-layers";
+
+        system {
+            if-layers = <1 2>;
+            then-layer = <4>;
+        };
+    };
+
     combos {
         compatible = "zmk,combos";
 
@@ -247,9 +258,11 @@
             sensor-bindings = <&inc_dec_kp C_VOLUME_UP C_VOL_DN>;
         };
 
-        unused {
+        // &bootloader resets only the half it is pressed on: top-left = left half, top-right = right half.
+        system {
+            display-name = "system";
             bindings = <
-&trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &trans
+&bootloader  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &bootloader
 &trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &trans
 &trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &trans
 &trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &trans
