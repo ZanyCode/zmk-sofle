@@ -33,8 +33,10 @@ if [ ! -d .west ] || [ "$FORCE_UPDATE" = 1 ] || [ "$wanted_manifest" != "$(cat c
   [ -d .west ] || west init -l config
   echo "=== west update"
   west update --fetch-opt=--filter=tree:0
-  west zephyr-export
 fi
+# Registers Zephyr in ~/.cmake, which lives in the container and is gone on the next run.
+# Without it, only build dirs configured in the same run as "west update" would work.
+west zephyr-export > /dev/null
 
 # One line per build.yaml entry: artifact|board|shield|snippet|cmake-args.
 # "|" rather than a tab: read merges consecutive whitespace separators, losing empty fields.
