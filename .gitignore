@@ -1,6 +1,4 @@
-build/
-zmk/
-modules/
-tools/
-.west/
-firmware/
+# Local build output (scripts/build.ps1) and the CI west workspace
+/firmware/
+/.ws/
+/build/

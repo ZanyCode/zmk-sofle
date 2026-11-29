@@ -24,10 +24,21 @@ the `.uf2` files to `firmware/`:
 ```powershell
 .\scripts\build.ps1                       # all targets
 .\scripts\build.ps1 -Target studio_leftt  # just the left half
-.\scripts\build.ps1 -ZmkSource ..\zmk     # against a local checkout of the ZMK fork
 ```
 
-The first run downloads ZMK, Zephyr 4.1 and the toolchain (a few GB). Later runs are incremental.
+ZMK itself lives in `zmk/` (upstream ZMK plus the battery text and battery underglow changes),
+so keyboard and firmware changes go in the same commit. The first run downloads Zephyr 4.1, its
+modules and the toolchain (a few GB, pinned in `zmk/app/west.yml`). Later runs are incremental.
+
+# Updating ZMK
+
+`zmk/` is a git subtree. To merge newer upstream ZMK into it:
+
+```powershell
+git subtree pull --prefix=zmk https://github.com/zmkfirmware/zmk.git main --squash
+```
+
+Resolve any conflicts with the local changes like a normal merge, then rebuild and test.
 
 # Flashing
 

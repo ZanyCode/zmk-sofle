@@ -7,6 +7,31 @@ on:
 
 jobs:
   build:
-    # Same ZMK revision as config/west.yml, so CI uses the matching build container.
-    uses: ZanyCode/zmk/.github/workflows/build-user-config.yml@zephyr-4.1
+    runs-on: ubuntu-latest
+    # Same image as scripts/build.ps1; keep in step with the Zephyr version in zmk/app/west.yml.
+    container:
+      image: zmkfirmware/zmk-build-arm:4.1-branch
+    steps:
+      - uses: actions/checkout@v4
 
+      # Zephyr and its modules (about 3 GB), re-downloaded only when zmk/app/west.yml changes.
+      - name: Cache Zephyr and modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ws/zephyr
+            .ws/modules
+          key: zephyr-modules-${{ hashFiles('zmk/app/west.yml') }}
+
+      - name: Build
+        run: |
+          export REPO="$GITHUB_WORKSPACE"
+          export WS="$GITHUB_WORKSPACE/.ws"
+          export ZMK_SRC="$GITHUB_WORKSPACE/zmk"
+          bash scripts/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: firmware/*.uf2
+          if-no-files-found: error

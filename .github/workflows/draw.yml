@@ -16,3 +16,5 @@ jobs:
       commit_message: "[Draw] ${{ github.event.head_commit.message }}"
       destination: "commit"
       fail_on_error: ${{ fromJSON(true) }}
+      # No config/west.yml any more (ZMK lives in zmk/), and drawing needs no modules.
+      west_config_path: ""
