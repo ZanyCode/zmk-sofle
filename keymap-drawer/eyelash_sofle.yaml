@@ -108,8 +108,8 @@ layers:
   - {t: '$$mdi:transfer$$', type: trans}
   - RGB OFF
   - RGB ON
-  - RGB TOG BAT LEFT
-  - RGB TOG BAT RIGHT
+  - RGB BAT
+  - {t: '$$mdi:transfer$$', type: trans}
   - RGB SPI
   - F6
   - )
