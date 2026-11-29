@@ -1,2 +1,5 @@
 # Shell scripts run inside the Linux build container and must keep LF line endings.
 *.sh text eol=lf
+
+# ZMK sources: keep upstream LF line endings in the working copy.
+/zmk/** text=auto eol=lf
