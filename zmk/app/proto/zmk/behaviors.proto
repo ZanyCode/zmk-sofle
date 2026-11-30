@@ -6,6 +6,8 @@ message Request {
     oneof request_type {
         bool list_all_behaviors = 1;
         GetBehaviorDetailsRequest get_behavior_details = 2;
+        GetBehaviorConfigRequest get_config = 3;
+        SetBehaviorConfigRequest set_config = 4;
     }
 }
 
@@ -17,6 +19,8 @@ message Response {
     oneof response_type {
         ListAllBehaviorsResponse list_all_behaviors = 1;
         GetBehaviorDetailsResponse get_behavior_details = 2;
+        BehaviorConfig get_config = 3;
+        SetBehaviorConfigResult set_config = 4;
     }
 }
 
@@ -32,6 +36,12 @@ message GetBehaviorDetailsResponse {
     string label = 4;
     // What kind of behavior it is: the first devicetree compatible without vendor ("behavior-hold-tap").
     string type = 5;
+    // Local addition (phase 3): runtime configuration, see zmk/behavior_config.h.
+    bool configurable = 6;
+    bool slot = 7;        // a free slot: a spare instance the app can take
+    bool in_use = 8;      // false only for a slot nobody took
+    bool customized = 9;  // differs from the devicetree (config, name, or a slot in use)
+    string name = 10;     // the name given in the app; empty: display_name
 }
 
 message BehaviorBindingParametersSet {
@@ -61,4 +71,122 @@ message BehaviorParameterValueDescription {
         BehaviorParameterHidUsage hid_usage = 5;
         BehaviorParameterLayerId layer_id = 6;
     }
+}
+
+// --- Runtime configuration (local addition, phase 3) ---
+
+message GetBehaviorConfigRequest {
+    uint32 behavior_id = 1;
+    bool defaults = 2; // the devicetree defaults instead of the current config
+}
+
+message SetBehaviorConfigRequest {
+    uint32 behavior_id = 1;
+    BehaviorConfig config = 2;
+}
+
+enum SetBehaviorConfigResult {
+    SET_BEHAVIOR_CONFIG_OK = 0;
+    SET_BEHAVIOR_CONFIG_ERR_GENERIC = 1;
+    SET_BEHAVIOR_CONFIG_ERR_NOT_CONFIGURABLE = 2;
+    SET_BEHAVIOR_CONFIG_ERR_INVALID = 3;          // wrong type or values
+    SET_BEHAVIOR_CONFIG_ERR_UNKNOWN_BEHAVIOR = 4; // a nested behavior id that does not exist
+    SET_BEHAVIOR_CONFIG_ERR_LOOP = 5;             // the instance would reach itself
+    SET_BEHAVIOR_CONFIG_ERR_IN_USE = 6;           // freeing a slot that is still bound
+}
+
+message BehaviorConfig {
+    string name = 1;
+    bool in_use = 2;
+    oneof config {
+        HoldTapConfig hold_tap = 10;
+        ModMorphConfig mod_morph = 11;
+        MacroConfig macro = 12;
+        TapDanceConfig tap_dance = 13;
+        StickyKeyConfig sticky_key = 14;
+        CapsWordConfig caps_word = 15;
+        KeyRepeatConfig key_repeat = 16;
+    }
+}
+
+message Binding {
+    uint32 behavior_id = 1;
+    uint32 param1 = 2;
+    uint32 param2 = 3;
+}
+
+enum HoldTapFlavor {
+    HOLD_TAP_FLAVOR_HOLD_PREFERRED = 0;
+    HOLD_TAP_FLAVOR_BALANCED = 1;
+    HOLD_TAP_FLAVOR_TAP_PREFERRED = 2;
+    HOLD_TAP_FLAVOR_TAP_UNLESS_INTERRUPTED = 3;
+}
+
+message HoldTapConfig {
+    uint32 tapping_term_ms = 1;
+    int32 quick_tap_ms = 2;          // -1: off
+    int32 require_prior_idle_ms = 3; // -1: off
+    HoldTapFlavor flavor = 4;
+    bool hold_while_undecided = 5;
+    bool hold_while_undecided_linger = 6;
+    bool retro_tap = 7;
+    bool hold_trigger_on_release = 8;
+    uint32 hold_behavior_id = 9;
+    uint32 tap_behavior_id = 10;
+    repeated uint32 hold_trigger_key_positions = 11;
+}
+
+message ModMorphConfig {
+    Binding normal = 1;
+    Binding morph = 2;
+    uint32 mods = 3;
+    uint32 keep_mods = 4;
+}
+
+enum MacroStepType {
+    MACRO_STEP_BEHAVIOR = 0;
+    MACRO_STEP_TAP = 1;
+    MACRO_STEP_PRESS = 2;
+    MACRO_STEP_RELEASE = 3;
+    MACRO_STEP_TAP_TIME = 4;  // binding.param1: ms
+    MACRO_STEP_WAIT_TIME = 5; // binding.param1: ms
+    MACRO_STEP_PAUSE_FOR_RELEASE = 6;
+    MACRO_STEP_PARAM_1TO1 = 7;
+    MACRO_STEP_PARAM_1TO2 = 8;
+    MACRO_STEP_PARAM_2TO1 = 9;
+    MACRO_STEP_PARAM_2TO2 = 10;
+}
+
+message MacroStep {
+    MacroStepType type = 1;
+    Binding binding = 2;
+}
+
+message MacroConfig {
+    uint32 wait_ms = 1;
+    uint32 tap_ms = 2;
+    uint32 params = 3; // 0, 1 or 2: read-only
+    repeated MacroStep steps = 4;
+}
+
+message TapDanceConfig {
+    uint32 tapping_term_ms = 1;
+    repeated Binding bindings = 2;
+}
+
+message StickyKeyConfig {
+    uint32 release_after_ms = 1;
+    bool quick_release = 2;
+    bool lazy = 3;
+    bool ignore_modifiers = 4;
+    uint32 behavior_id = 5;
+}
+
+message CapsWordConfig {
+    uint32 mods = 1;
+    repeated uint32 continue_list = 2; // keycodes as &kp writes them (mods << 24 | page << 16 | id)
+}
+
+message KeyRepeatConfig {
+    repeated uint32 usage_pages = 1;
 }

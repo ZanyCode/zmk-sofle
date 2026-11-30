@@ -10,6 +10,7 @@
 #include <zmk/behavior.h>
 #include <zmk/behavior_queue.h>
 #include <zmk/keymap.h>
+#include <zmk/behavior_config.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -31,7 +32,20 @@ struct behavior_macro_trigger_state {
     enum param_source param2_source;
 };
 
+// Local change: the config lives in RAM (dev->config points to a copy of the devicetree
+// defaults) so the management app can change it at runtime, see zmk/behavior_config.h.
+struct behavior_macro_config {
+    uint32_t default_wait_ms;
+    uint32_t default_tap_ms;
+    uint32_t count;
+    struct zmk_behavior_binding bindings[ZMK_BCFG_MAX_MACRO_STEPS];
+};
+
 struct behavior_macro_state {
+    struct zmk_bcfg_common common; // must stay first
+    const struct behavior_macro_config *defaults;
+    uint8_t params; // 0, 1 or 2 (the compatible)
+
     struct behavior_macro_trigger_state release_state;
 
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
@@ -39,13 +53,6 @@ struct behavior_macro_state {
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
 
     uint32_t press_bindings_count;
-};
-
-struct behavior_macro_config {
-    uint32_t default_wait_ms;
-    uint32_t default_tap_ms;
-    uint32_t count;
-    struct zmk_behavior_binding bindings[];
 };
 
 #define TAP_MODE DEVICE_DT_NAME(DT_INST(0, zmk_macro_control_mode_tap))
@@ -111,9 +118,11 @@ static bool handle_control_binding(struct behavior_macro_trigger_state *state,
     return true;
 }
 
-static int behavior_macro_init(const struct device *dev) {
+// Splits the bindings into the press and release parts (at &macro_pause_for_release).
+static void behavior_macro_precalculate(const struct device *dev) {
     const struct behavior_macro_config *cfg = dev->config;
     struct behavior_macro_state *state = dev->data;
+    state->release_state = (struct behavior_macro_trigger_state){0};
     state->press_bindings_count = cfg->count;
     state->release_state.start_index = cfg->count;
     state->release_state.count = 0;
@@ -134,9 +143,93 @@ static int behavior_macro_init(const struct device *dev) {
             state->release_state.param2_source = PARAM_SOURCE_BINDING;
         }
     }
+}
 
+static int behavior_macro_init(const struct device *dev) {
+    const struct behavior_macro_state *state = dev->data;
+    *(struct behavior_macro_config *)dev->config = *state->defaults;
+    behavior_macro_precalculate(dev);
     return 0;
 };
+
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
+// The macro controls are not devices (no local ids): they become step types.
+static const char *const control_names[ZMK_BCFG_MACRO_CONTROL_COUNT] = {
+    [ZMK_BCFG_MACRO_BEHAVIOR] = NULL,  [ZMK_BCFG_MACRO_TAP] = TAP_MODE,
+    [ZMK_BCFG_MACRO_PRESS] = PRESS_MODE, [ZMK_BCFG_MACRO_RELEASE] = REL_MODE,
+    [ZMK_BCFG_MACRO_TAP_TIME] = TAP_TIME, [ZMK_BCFG_MACRO_WAIT_TIME] = WAIT_TIME,
+    [ZMK_BCFG_MACRO_PAUSE_FOR_RELEASE] = WAIT_REL, [ZMK_BCFG_MACRO_PARAM_1TO1] = P1TO1,
+    [ZMK_BCFG_MACRO_PARAM_1TO2] = P1TO2, [ZMK_BCFG_MACRO_PARAM_2TO1] = P2TO1,
+    [ZMK_BCFG_MACRO_PARAM_2TO2] = P2TO2,
+};
+
+static int macro_config_get(const struct device *dev, struct zmk_bcfg *out, bool defaults) {
+    const struct behavior_macro_state *state = dev->data;
+    const struct behavior_macro_config *cfg = defaults ? state->defaults : dev->config;
+    struct zmk_bcfg_macro *m = &out->macro;
+
+    out->type = ZMK_BCFG_MACRO;
+    m->wait_ms = cfg->default_wait_ms;
+    m->tap_ms = cfg->default_tap_ms;
+    m->params = state->params;
+    m->count = MIN(cfg->count, ZMK_BCFG_MAX_MACRO_STEPS);
+    for (int i = 0; i < m->count; i++) {
+        const struct zmk_behavior_binding *b = &cfg->bindings[i];
+        struct zmk_bcfg_macro_step *step = &m->steps[i];
+        step->control = ZMK_BCFG_MACRO_BEHAVIOR;
+        for (int c = 1; c < ZMK_BCFG_MACRO_CONTROL_COUNT; c++) {
+            if (strcmp(b->behavior_dev, control_names[c]) == 0) {
+                step->control = c;
+                break;
+            }
+        }
+        if (step->control == ZMK_BCFG_MACRO_BEHAVIOR) {
+            zmk_bcfg_binding_from(&step->binding, b);
+        } else {
+            step->binding.param1 = b->param1;
+        }
+    }
+    return 0;
+}
+
+static int macro_config_set(const struct device *dev, const struct zmk_bcfg *in) {
+    struct behavior_macro_config *cfg = (struct behavior_macro_config *)dev->config;
+    const struct zmk_bcfg_macro *m = &in->macro;
+    static struct zmk_behavior_binding bindings[ZMK_BCFG_MAX_MACRO_STEPS];
+
+    if (m->count > ZMK_BCFG_MAX_MACRO_STEPS) {
+        return -EINVAL;
+    }
+    for (int i = 0; i < m->count; i++) {
+        const struct zmk_bcfg_macro_step *step = &m->steps[i];
+        if (step->control == ZMK_BCFG_MACRO_BEHAVIOR) {
+            int ret = zmk_bcfg_binding_to(&bindings[i], &step->binding);
+            if (ret < 0) {
+                return ret;
+            }
+        } else if (step->control < ZMK_BCFG_MACRO_CONTROL_COUNT) {
+            bindings[i] = (struct zmk_behavior_binding){
+                .behavior_dev = control_names[step->control], .param1 = step->binding.param1};
+        } else {
+            return -EINVAL;
+        }
+    }
+
+    cfg->default_wait_ms = m->wait_ms;
+    cfg->default_tap_ms = m->tap_ms;
+    cfg->count = m->count;
+    memcpy(cfg->bindings, bindings, m->count * sizeof(bindings[0]));
+    behavior_macro_precalculate(dev);
+    return 0;
+}
+
+static const struct zmk_bcfg_driver_api macro_config_api = {
+    .get = macro_config_get,
+    .set = macro_config_set,
+};
+
+#endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
 
 static uint32_t select_param(enum param_source param_source, uint32_t source_binding,
                              const struct zmk_behavior_binding *macro_binding) {
@@ -310,22 +403,29 @@ static const struct behavior_driver_api behavior_macro_driver_api = {
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
     .get_parameter_metadata = get_macro_parameter_metadata,
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    .config = &macro_config_api,
+#endif
 };
 
 #define TRANSFORMED_BEHAVIORS(n)                                                                   \
     {LISTIFY(DT_PROP_LEN(n, bindings), ZMK_KEYMAP_EXTRACT_BINDING, (, ), n)},
 
-#define MACRO_INST(inst)                                                                           \
-    static struct behavior_macro_state behavior_macro_state_##inst = {};                           \
-    static const struct behavior_macro_config behavior_macro_config_##inst = {                     \
+#define MACRO_INST(inst, nparams)                                                                  \
+    static const struct behavior_macro_config behavior_macro_defaults_##inst = {                   \
         .default_wait_ms = DT_PROP_OR(inst, wait_ms, CONFIG_ZMK_MACRO_DEFAULT_WAIT_MS),            \
         .default_tap_ms = DT_PROP_OR(inst, tap_ms, CONFIG_ZMK_MACRO_DEFAULT_TAP_MS),               \
         .count = DT_PROP_LEN(inst, bindings),                                                      \
         .bindings = TRANSFORMED_BEHAVIORS(inst)};                                                  \
+    BUILD_ASSERT(DT_PROP_LEN(inst, bindings) <= ZMK_BCFG_MAX_MACRO_STEPS,                          \
+                 "Macro has more steps than CONFIG_ZMK_BEHAVIOR_CONFIG_MACRO_MAX_STEPS");         \
+    static struct behavior_macro_config behavior_macro_config_##inst;                              \
+    static struct behavior_macro_state behavior_macro_state_##inst = {                             \
+        .defaults = &behavior_macro_defaults_##inst, .params = nparams};                           \
     BEHAVIOR_DT_DEFINE(inst, behavior_macro_init, NULL, &behavior_macro_state_##inst,              \
                        &behavior_macro_config_##inst, POST_KERNEL,                                 \
                        CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &behavior_macro_driver_api);
 
-DT_FOREACH_STATUS_OKAY(zmk_behavior_macro, MACRO_INST)
-DT_FOREACH_STATUS_OKAY(zmk_behavior_macro_one_param, MACRO_INST)
-DT_FOREACH_STATUS_OKAY(zmk_behavior_macro_two_param, MACRO_INST)
+DT_FOREACH_STATUS_OKAY_VARGS(zmk_behavior_macro, MACRO_INST, 0)
+DT_FOREACH_STATUS_OKAY_VARGS(zmk_behavior_macro_one_param, MACRO_INST, 1)
+DT_FOREACH_STATUS_OKAY_VARGS(zmk_behavior_macro_two_param, MACRO_INST, 2)

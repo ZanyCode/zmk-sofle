@@ -1,6 +1,6 @@
 # Management app: plan
 
-Status: approved 2026-11-30; Phases 0-2 done (Phase 2: rest of the editing paths still to verify on the keyboard), Phase 3 next. **Progress and next steps: see "Progress" at
+Status: approved 2026-11-30; Phases 0-2 done, Phase 3 done except typing tests by hand (see Progress). **Progress and next steps: see "Progress" at
 the end; update it whenever a step is done.**
 
 ## Goal
@@ -31,7 +31,7 @@ its bootloader); the app can call it later.
 | App | .NET 10 host (`app/SofleManager/`): a WPF window holding only a WebView2 control; connections, protocol and Windows APIs (keyboard layout) stay in C# (`SofleManager.Core`). UI: Svelte 5 + TypeScript + Vite in `app/web/`, built to static files that ship in the app (served from a virtual host, no server). They talk over WebView2 messages: a generic `rpc` call that passes protobuf messages as JSON (Google.Protobuf JsonFormatter), plus host calls (connect, layout characters) and events. | Modern styling is easy on the web side; Bluetooth, USB serial and Windows layout APIs are easy in C#. In development the window loads the Vite dev server (hot reload); the web app also runs in a plain browser against mock data. Downloads: NuGet Google.Protobuf, Grpc.Tools, System.IO.Ports, Microsoft.Web.WebView2; npm Svelte, Vite, TypeScript and their tooling. |
 | Characters | `MapVirtualKeyEx` + `ToUnicodeEx` with the foreground keyboard layout (`GetKeyboardLayout`), per HID usage and modifier level; refresh on layout change. | Exact for any layout, including EurKEY AltGr. |
 | Source of truth | The keyboard. A firmware update keeps the saved settings (as with Studio today); the app shows "differs from firmware defaults" and offers **Export to .keymap** and **Reset to firmware defaults**. | Live editing means the device holds the current state. |
-| New instances | Instances become data, not devices: one device per configurable behavior type (hold-tap, mod-morph, macro, tap-dance, sticky key, caps word, key repeat), and the binding gets a new `instance` field that picks a record in that type's instance table (heap-allocated, saved in settings). Devicetree-defined instances (`hm_l`, the umlaut macros, ...) are loaded into the tables at boot as defaults. Combos and conditional layers become dynamic arrays. | Zephyr devices are fixed at build time, but nothing forces a behavior instance to be a device. No per-type limits: only RAM and the 32 KB settings area bound the count. |
+| New instances | **Changed 2026-11-30 (Phase 3): free slots.** Spare devicetree instances per type (`config/behavior_slots.dtsi`: 16 hold-taps, 16 mod-morphs, 24 macros, 8 tap dances, 8 sticky keys) start unused; the app takes one for a new behavior. Every configurable instance runs on a RAM copy of its devicetree config, changed at runtime and saved per instance. Combos and conditional layers become dynamic arrays (Phase 4). | Bindings and the saved keymap format stay as they are (same trick as the reserved layers); the first plan (an `instance` field in every binding, heap-allocated tables, no per-type limit) cost 4-5 d with more risk. Limits are raised by adding slots (about 0.5 KB RAM per macro). |
 | Thread safety | Every config change is applied on the system work queue (where behaviors run), via a work item the RPC thread waits for; combo/macro rebuilds are deferred until no key is held. | Active hold-taps, mod-morphs and combos keep pointers into their configs. |
 
 ## Firmware architecture
@@ -57,17 +57,16 @@ All in the vendored `zmk/` (this deepens the divergence from upstream ZMK; accep
     instances with typed configs.
   - `combos`, `conditional_layers`: list/add/edit/remove.
   - `settings`: typed runtime options (the .conf ones), including the ones the right half needs.
-- **Behavior engine**: `struct zmk_behavior_binding` gets `uint16_t instance`. Each configurable
-  type keeps an instance table (`sys_heap`, e.g. `CONFIG_HEAP_MEM_POOL_SIZE` 32 KB) of its
-  configs; the type's single device reads `binding->instance` in pressed/released. Devicetree
-  nodes of that type become default instances (a generated table maps node label to instance,
-  so `&hm_l` in the keymap file keeps working). Touches: binding struct and its comparisons,
-  keymap settings format (`instance` added to the packed binding), behavior queue, nested
-  bindings inside hold-tap/mod-morph/macro configs, behavior metadata. Instances are saved under
-  `cfg/<type>/<instance>` and restored in the settings commit handler (after `behavior/local_id`
-  has loaded; recompute derived data there: macro release split, combo lookup, mod-morph masked
-  mods). Position lists become 64-bit bitmasks. Deleting an instance that a binding still uses
-  is refused; reference loops (macro -> mod-morph -> macro) are rejected on the device.
+- **Behavior engine** (as built in Phase 3, free slots): each configurable driver (hold-tap,
+  mod-morph, macro, tap dance, sticky key, caps word, key repeat) keeps its devicetree values as
+  a const "defaults" config and runs on a RAM copy (`dev->config`); its data starts with
+  `struct zmk_bcfg_common` (name, in use, dirty). `behavior_driver_api.config` points to
+  get/set hooks that convert to a neutral form (`zmk/behavior_config.h`, nested behaviors by
+  local id, macro controls as step types). `src/behavior_config.c` validates (ids exist, ranges,
+  no loop back to itself, a slot is freed only when nothing binds it), applies on the system
+  work queue, saves `bcfg/<local id>` (only what differs from the defaults) and loads it in the
+  settings commit handler (after `behavior/local_id`). Save, discard and "unsaved" are shared
+  with the keymap; `core.reset_settings` resets them too.
 - **Right half**: a new split characteristic carries config the right half needs (debounce, idle
   and sleep timeouts, RGB/backlight limits, battery bar, `&ble_dfu`-style reset magic) and a
   read-only version string. The left half sends it on every reconnect and on change; the right
@@ -88,7 +87,7 @@ Each phase ends with a flashed, working keyboard and a usable app; estimates are
 | 0 | Groundwork | Own proto in `zmk/app/proto/`, `zmk-studio-messages` removed, RPC core fixes, `device` subsystem, version on both halves (build.sh passes the git hash), app skeleton connecting over USB and Bluetooth, info + battery page. | 1–1.5 d |
 | 1 | Live viewer | Physical layout and keymap read, behavior catalogue with node labels, characters via the Windows layout, `live` events: pressed keys, active layers, hold-tap results, battery updates. | 1.5–2 d |
 | 2 | Keymap editing | Binding editor (keycode picker by character), encoder bindings, layer names/order/add/remove, save/discard/reset, Export to .keymap. | 1.5–2 d |
-| 3 | Behavior engine | Binding `instance` field, instance tables, devicetree defaults; create/edit/delete hold-taps (all properties), mod-morphs, macros (steps, wait/tap times), tap-dance, sticky key, caps word, key repeat. | 4–5 d |
+| 3 | Behavior engine | Runtime configs with devicetree defaults, free slots for new instances; create/edit/delete hold-taps (all properties), mod-morphs, macros (steps, wait/tap times), tap-dance, sticky key, caps word, key repeat; export of behavior nodes. | 2.5–3.5 d (free slots; was 4–5 d) |
 | 4 | Combos and conditional layers | Dynamic arrays: create/edit/delete combos (any key count up to 8, layer filters, timeouts), conditional layers; lookup rebuilt when no key is held. | 2–3 d |
 | 5 | Settings | Runtime .conf options on both halves via the new split characteristic. | 1.5–2 d |
 | 6 | Polish | Firmware update button (build + Bluetooth flash), docs in CLAUDE.md/README, export round-trip test. | 1 d |
@@ -130,6 +129,81 @@ processors.
 ## Progress
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
+
+### Phase 3: behavior engine (2026-11-30)
+
+Decision changed with the user: free slots instead of an `instance` field (see Decisions, "New
+instances").
+
+Firmware (`zmk/`):
+- `include/zmk/behavior_config.h`, `src/behavior_config.c` (Kconfig `ZMK_BEHAVIOR_CONFIG`, on
+  with Studio; `..._MACRO_MAX_STEPS` 32, `..._TAP_DANCE_MAX_BINDINGS` 8): see "Behavior engine"
+  above. Saved records hold only the bytes in use (a 32-step macro is about 0.4 KB).
+- Drivers changed to RAM configs with get/set hooks: hold-tap (trigger positions as a byte list,
+  up to 80; quick-tap and prior-idle keep -1 = off), mod-morph (the pressed binding is copied, so
+  a change while held releases what was pressed), macro (fixed step array, the press/release
+  split is recomputed; controls `&macro_tap` ... become step types), tap dance, sticky key, caps
+  word, key repeat.
+- Free slots: `config/behavior_slots.dtsi` (included by the keymap) and its list node
+  `compatible = "zmk,behavior-slots"` (`dts/bindings/zmk,behavior-slots.yaml`).
+- Protocol (`behaviors.proto`): `get_config` (current or devicetree defaults), `set_config`
+  (`BehaviorConfig`: name, in use, one of hold_tap / mod_morph / macro / tap_dance / sticky_key /
+  caps_word / key_repeat; result codes for invalid, unknown behavior, loop, still in use);
+  behavior details report configurable, slot, in use, customized, name. A set raises the
+  keymap's "unsaved changes" notification; keymap save/discard/check include behaviors.
+- RPC thread stack 4 KB -> 8 KB (requests and responses got bigger). With 4 KB, `set_config`
+  overflowed it and the left half restarted silently (no stack protection in this build). A
+  changed Kconfig default only takes effect with `build.ps1 -Pristine`: the first Phase 3 build
+  kept the old 4096.
+- Left half: flash 321 KB (41 %), RAM 124 KB of 256 (was about 75 KB: macro step arrays,
+  static scratch configs, the stack). Builds without warnings.
+
+App:
+- `pages/Behaviors.svelte` (design canvas Behaviors screen): grouped list (tap / hold, shift
+  variants, tap dances, sticky keys, built in), "+ New behavior" (free slots per type), editors
+  in `components/behaviors/`: hold-tap (flavor, three timings with off, hold/tap behavior,
+  trigger keys on the board with presets opposite hand / all keys and a warning for same-hand
+  and missing positions, release/retro-tap/hold-while-undecided), shift variant (two bindings,
+  modifiers, kept modifiers), tap dance (taps list), sticky key, caps word (modifiers, keys that
+  keep it going), key repeat. Shared header: name, where it is used, Duplicate, Delete (slots,
+  refused while used), Reset to firmware.
+- `pages/Macros.svelte` (design canvas Macros screen): list with filter, steps with the mode they
+  run in (tap / press / release), add tap / press / release key, type text (characters to taps
+  through the Windows layout, dead keys skipped), run behavior, pause, wait for release; reorder,
+  remove; timing; a warning with a fix when steps only release keys the macro never pressed (the
+  `*upper` umlaut macros, "Found on the way").
+- `components/BindingField.svelte` (a binding in a dialog with the keymap's editor and key
+  picker), `SaveBar.svelte`; `editor.svelte.ts`: setConfig / createBehavior / deleteBehavior /
+  resetBehavior with undo; discard and reset reload behaviors. Free slots are hidden from the key
+  editor's lists; legends show names given in the app.
+- Export (`lib/exportBehaviors.ts`): property by property against the firmware's defaults, so
+  unchanged values keep their names (`<HM_TAPPING_TERM>`) and comments; built-ins get an
+  `&label { };` override; slots in use become new nodes (named after them) in `behaviors { }` /
+  `macros { }`, and keys referring to them use the new label. Warns that Reset is needed after
+  flashing an export with new behaviors.
+- CLI selftest: get_config, set_config + discard (hm_l), take a free slot, refuse to free it
+  while bound, discard; a macro running itself is refused. `sofle behavior <label> [--set <json> |
+  --defaults] [--save]` shows or changes one behavior's settings (JSON as in the protocol).
+- Mock (`lib/mockBehaviors.ts`): the keymap's behaviors and a few slots per type.
+
+Verified: firmware builds (left half); app type check and production build; in the browser
+against the mock: hold-tap edit, new tap dance with the binding dialog, duplicate, delete, macro
+fix button, type text, save, discard, export output (hm_l: only `tapping-term-ms` rewritten; new
+macro and tap dance nodes).
+
+Verified on the keyboard (left half, flashed over Bluetooth with the merged Bluetooth fix, 5
+updates without a retry): selftest with the behavior checks; a changed `hm_l` and a named macro in
+a free slot survive a restart; back to defaults + save removes them, also over a restart. An
+export from the mock with a changed `hm_l`, a new macro, shift variant, tap dance, hold-tap and
+sticky key bound to keys builds (applied to a copy of the keymap).
+
+Not verified: typing with a changed behavior (needs someone at the keyboard: e.g. a new macro
+on a key, a hold-tap with a long tapping term), Reset on the keyboard (would wipe the saved
+keymap), the app's Behaviors and Macros pages against the keyboard (only against the mock). The
+right half still runs the Phase 2 firmware (asleep during the update; it has no Phase 3 code).
+
+Not done from the design: the "Try it" press-duration chart on the hold-tap page, "Record from
+keyboard" and "Run once" for macros, the EurKEY AltGr suggestion.
 
 ### Reliable Bluetooth updates: own bootloader (done 2026-11-30, side session)
 

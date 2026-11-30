@@ -99,7 +99,7 @@ endmenu
 
 config ZMK_STUDIO_RPC_THREAD_STACK_SIZE
     int "RPC Thread Stack Size"
-    default 4096
+    default 8192
 
 config ZMK_STUDIO_RPC_NOTIFICATION_STACK_SIZE
     int "Notification Thread Stack Size"

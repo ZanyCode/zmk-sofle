@@ -15,6 +15,8 @@
 #include <zmk/sensors.h>
 #include <zmk/behavior.h>
 
+struct zmk_bcfg_driver_api;
+
 /**
  * @cond INTERNAL_HIDDEN
  *
@@ -92,6 +94,10 @@ __subsystem struct behavior_driver_api {
     behavior_get_parameter_metadata_t get_parameter_metadata;
     const struct behavior_parameter_metadata *parameter_metadata;
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    // Local addition: runtime configuration (zmk/behavior_config.h); NULL if not configurable.
+    const struct zmk_bcfg_driver_api *config;
+#endif
 };
 /**
  * @endcond

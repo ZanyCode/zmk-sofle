@@ -39,7 +39,8 @@ export function kindOf(b: BehaviorDetails | undefined, binding: Binding): Kind {
 
 /** Behaviors the user can pick under a kind. */
 export function behaviorsFor(kind: Kind, all: BehaviorDetails[]): BehaviorDetails[] {
-  const sorted = [...all].sort((a, b) => a.label.localeCompare(b.label));
+  // Free slots (spare instances for behaviors made in the app) are not offered until taken.
+  const sorted = [...all].filter((b) => b.inUse !== false).sort((a, b) => a.label.localeCompare(b.label));
   if (kind === "special") {
     const known = new Set(KINDS.flatMap((k) => k.types));
     return sorted

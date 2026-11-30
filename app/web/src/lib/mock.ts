@@ -5,6 +5,7 @@
 import type { Host } from "./host";
 import eurkey from "./eurkey.json";
 import keymapFile from "../../../../config/eyelash_sofle.keymap?raw";
+import { EXTRA_BEHAVIORS, createMockConfigs } from "./mockBehaviors";
 import type {
   BehaviorDetails,
   DeviceInfo,
@@ -241,6 +242,8 @@ function createMockKeymap() {
 /** Core reset: back to the stock keymap. */
 let resetKeymap = createMockKeymap();
 let mockKeymap = resetKeymap;
+const mockConfigs = createMockConfigs();
+const ALL_BEHAVIORS = [...BEHAVIORS, ...EXTRA_BEHAVIORS];
 
 export function createMockHost(): Host {
   const handlers = new Map<string, ((data: unknown) => void)[]>();
@@ -307,15 +310,34 @@ export function createMockHost(): Host {
           if (req.core?.resetSettings) {
             resetKeymap = createMockKeymap();
             mockKeymap = resetKeymap;
+            mockConfigs.reset();
             return { requestId: 0, core: { resetSettings: true } } as T;
+          }
+          if (req.keymap?.saveChanges) mockConfigs.save();
+          if (req.keymap?.discardChanges) mockConfigs.discard();
+          if (req.keymap?.checkUnsavedChanges) {
+            const answer = mockKeymap(req.keymap) as { checkUnsavedChanges: boolean };
+            return { requestId: 0, keymap: { checkUnsavedChanges: answer.checkUnsavedChanges || mockConfigs.unsaved } } as T;
           }
           if (req.keymap && !req.keymap.getPhysicalLayouts) {
             const answer = mockKeymap(req.keymap);
             if (answer) return { requestId: 0, keymap: answer } as T;
           }
-          if (req.behaviors?.listAllBehaviors) return { requestId: 0, behaviors: { listAllBehaviors: { behaviors: BEHAVIORS.map((b) => b.id) } } } as T;
-          if (req.behaviors?.getBehaviorDetails)
-            return { requestId: 0, behaviors: { getBehaviorDetails: BEHAVIORS.find((b) => b.id === req.behaviors!.getBehaviorDetails!.behaviorId) } } as T;
+          if (req.behaviors?.listAllBehaviors) return { requestId: 0, behaviors: { listAllBehaviors: { behaviors: ALL_BEHAVIORS.map((b) => b.id) } } } as T;
+          if (req.behaviors?.getBehaviorDetails) {
+            const d = ALL_BEHAVIORS.find((b) => b.id === req.behaviors!.getBehaviorDetails!.behaviorId);
+            return { requestId: 0, behaviors: { getBehaviorDetails: d && mockConfigs.details(d) } } as T;
+          }
+          if (req.behaviors?.getConfig) {
+            const c = mockConfigs.get(req.behaviors.getConfig.behaviorId, !!req.behaviors.getConfig.defaults);
+            if (!c) throw new Error("ERROR: generic");
+            return { requestId: 0, behaviors: { getConfig: c } } as T;
+          }
+          if (req.behaviors?.setConfig) {
+            const code = mockConfigs.set(req.behaviors.setConfig.behaviorId, req.behaviors.setConfig.config);
+            if (code.endsWith("_OK")) setTimeout(() => emit("notification", { keymap: { unsavedChangesStatusChanged: true } }), 0);
+            return { requestId: 0, behaviors: { setConfig: code } } as T;
+          }
           if (req.live) {
             const was = subscribed;
             subscribed = !!req.live.subscribe;

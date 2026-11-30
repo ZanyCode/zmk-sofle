@@ -1,12 +1,13 @@
 // Export to .keymap: writes the keyboard's current keymap into the keymap file's `keymap { }`
-// node, so the next firmware build starts from what the keyboard does now. Everything else in the
-// file (behaviors, macros, combos, conditional layers) stays as it is, except that layer numbers
-// in it follow the layers' new order.
+// node, so the next firmware build starts from what the keyboard does now. Behavior settings
+// changed in the app are written too (see exportBehaviors.ts); combos and conditional layers
+// stay as they are, except that layer numbers in the file follow the layers' new order.
 //
 // In the file, a layer's id is its position among the keymap node's children (reserved slots
 // included). Export writes the layers in their current order, so ids change when layers were
 // moved or removed: every layer reference is renumbered.
 
+import { exportBehaviorNodes, slotLabels, type BehaviorExport } from "./exportBehaviors";
 import { keyNamesUsedIn, zmkKeyName } from "./keycodes";
 import type { BehaviorDetails, Binding, Keymap } from "./types";
 
@@ -16,6 +17,8 @@ export interface ExportResult {
   changed: boolean;
   /** Layers were moved or removed: layer numbers in the file changed. */
   renumbered: boolean;
+  /** Behaviors whose settings were written (changed nodes, overrides, new nodes). */
+  behaviorsWritten: number;
 }
 
 interface Child {
@@ -132,6 +135,8 @@ export class BindingWriter {
     private layerIds: Map<number, number>,
     /** Key names the file already uses, by value. */
     private keyNames?: Map<number, string>,
+    /** Labels that replace a behavior's own (free slots written as new nodes), by id. */
+    private labels?: Map<number, string>,
   ) {}
 
   layer(id: number): string {
@@ -149,7 +154,8 @@ export class BindingWriter {
       this.warnings.push(`Unknown behavior #${b.behaviorId}; written as &none.`);
       return "&none";
     }
-    return [`&${behavior.label}`, ...this.params(behavior, b.param1 >>> 0, b.param2 >>> 0)].join(" ");
+    const label = this.labels?.get(b.behaviorId) ?? behavior.label;
+    return [`&${label}`, ...this.params(behavior, b.param1 >>> 0, b.param2 >>> 0)].join(" ");
   }
 
   private params(b: BehaviorDetails, p1: number, p2: number): string[] {
@@ -205,7 +211,13 @@ function formatRows(cells: string[], rows: number[], indent: string): string {
 
 const nodeName = (name: string) => name.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "layer";
 
-export function exportKeymap(original: string, keymap: Keymap, behaviors: Map<number, BehaviorDetails>): ExportResult {
+export function exportKeymap(
+  original: string,
+  keymap: Keymap,
+  behaviors: Map<number, BehaviorDetails>,
+  /** Behavior settings to write as well (phase 3); without it only the keymap is written. */
+  behaviorData?: BehaviorExport,
+): ExportResult {
   const eol = original.includes("\r\n") ? "\r\n" : "\n";
   const text = original.replace(/\r\n/g, "\n");
   const node = findKeymapNode(text);
@@ -213,7 +225,8 @@ export function exportKeymap(original: string, keymap: Keymap, behaviors: Map<nu
   // New ids: the layers' current positions.
   const layerIds = new Map(keymap.layers.map((l, i) => [l.id, i]));
   const identity = keymap.layers.every((l, i) => l.id === i);
-  const writer = new BindingWriter(behaviors, layerIds, keyNamesUsedIn(text.slice(node.open, node.close)));
+  const labels = behaviorData ? slotLabels(behaviors, behaviorData.configs) : new Map<number, string>();
+  const writer = new BindingWriter(behaviors, layerIds, keyNamesUsedIn(text.slice(node.open, node.close)), labels);
 
   const childIndent = node.children[0] ? indentOf(text, node.children[0].start) : indentOf(text, node.at);
   const propIndent = childIndent + "    ";
@@ -281,13 +294,24 @@ export function exportKeymap(original: string, keymap: Keymap, behaviors: Map<nu
     after = remapCode(after);
   }
 
-  const result = (before + body + after).replace(/\n/g, eol);
-  const warnings = [...new Set(writer.warnings)];
+  let lf = before + body + after;
+  const behaviorWarnings: string[] = [];
+  let behaviorsWritten = 0;
+  if (behaviorData) {
+    const behaviorWriter = new BindingWriter(behaviors, layerIds, keyNamesUsedIn(text), labels);
+    const r = exportBehaviorNodes(lf, behaviors, behaviorData, labels, (b) => behaviorWriter.binding(b));
+    lf = r.text;
+    behaviorsWritten = r.written;
+    behaviorWarnings.push(...r.warnings, ...behaviorWriter.warnings);
+  }
+
+  const result = lf.replace(/\n/g, eol);
+  const warnings = [...new Set([...writer.warnings, ...behaviorWarnings])];
   if (!identity) {
     // The keyboard saves changes by layer id; the new firmware numbers the layers differently.
     warnings.unshift(
       "Layers were moved or removed, so their numbers change in the file. After flashing it, use Reset: otherwise the changes saved on the keyboard land on the wrong layers.",
     );
   }
-  return { text: result, warnings, changed: result !== original, renumbered: !identity };
+  return { text: result, warnings, changed: result !== original, renumbered: !identity, behaviorsWritten };
 }

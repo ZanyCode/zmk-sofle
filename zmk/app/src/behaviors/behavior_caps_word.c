@@ -10,6 +10,7 @@
 #include <drivers/behavior.h>
 #include <zephyr/logging/log.h>
 #include <zmk/behavior.h>
+#include <zmk/behavior_config.h>
 
 #include <zmk/endpoints.h>
 #include <zmk/event_manager.h>
@@ -30,13 +31,17 @@ struct caps_word_continue_item {
     uint8_t implicit_modifiers;
 };
 
+// Local change: the config lives in RAM (dev->config points to a copy of the devicetree
+// defaults) so the management app can change it at runtime, see zmk/behavior_config.h.
 struct behavior_caps_word_config {
     zmk_mod_flags_t mods;
     uint8_t continuations_count;
-    struct caps_word_continue_item continuations[];
+    struct caps_word_continue_item continuations[ZMK_BCFG_MAX_CONTINUATIONS];
 };
 
 struct behavior_caps_word_data {
+    struct zmk_bcfg_common common; // must stay first
+    const struct behavior_caps_word_config *defaults;
     bool active;
 };
 
@@ -71,12 +76,59 @@ static int on_caps_word_binding_released(struct zmk_behavior_binding *binding,
     return ZMK_BEHAVIOR_OPAQUE;
 }
 
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
+static int caps_word_config_get(const struct device *dev, struct zmk_bcfg *out, bool defaults) {
+    const struct behavior_caps_word_data *data = dev->data;
+    const struct behavior_caps_word_config *cfg = defaults ? data->defaults : dev->config;
+
+    out->type = ZMK_BCFG_CAPS_WORD;
+    out->caps_word.mods = cfg->mods;
+    out->caps_word.count = MIN(cfg->continuations_count, ZMK_BCFG_MAX_CONTINUATIONS);
+    for (int i = 0; i < out->caps_word.count; i++) {
+        const struct caps_word_continue_item *c = &cfg->continuations[i];
+        out->caps_word.continuations[i] =
+            ((uint32_t)c->implicit_modifiers << 24) | ((uint32_t)c->page << 16) | (c->id & 0xFFFF);
+    }
+    return 0;
+}
+
+static int caps_word_config_set(const struct device *dev, const struct zmk_bcfg *in) {
+    struct behavior_caps_word_config *cfg = (struct behavior_caps_word_config *)dev->config;
+    uint8_t count = MIN(in->caps_word.count, ZMK_BCFG_MAX_CONTINUATIONS);
+
+    for (int i = 0; i < count; i++) {
+        uint32_t v = in->caps_word.continuations[i];
+        cfg->continuations[i] = (struct caps_word_continue_item){
+            .page = ZMK_HID_USAGE_PAGE(v), .id = ZMK_HID_USAGE_ID(v), .implicit_modifiers = SELECT_MODS(v)};
+    }
+    cfg->continuations_count = count;
+    cfg->mods = in->caps_word.mods;
+    return 0;
+}
+
+static const struct zmk_bcfg_driver_api caps_word_config_api = {
+    .get = caps_word_config_get,
+    .set = caps_word_config_set,
+};
+
+#endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
+static int behavior_caps_word_init(const struct device *dev) {
+    const struct behavior_caps_word_data *data = dev->data;
+    *(struct behavior_caps_word_config *)dev->config = *data->defaults;
+    return 0;
+}
+
 static const struct behavior_driver_api behavior_caps_word_driver_api = {
     .binding_pressed = on_caps_word_binding_pressed,
     .binding_released = on_caps_word_binding_released,
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
     .get_parameter_metadata = zmk_behavior_get_empty_param_metadata,
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    .config = &caps_word_config_api,
+#endif
 };
 
 static int caps_word_keycode_state_changed_listener(const zmk_event_t *eh);
@@ -165,13 +217,17 @@ static int caps_word_keycode_state_changed_listener(const zmk_event_t *eh) {
 #define BREAK_ITEM(i, n) PARSE_BREAK(DT_INST_PROP_BY_IDX(n, continue_list, i))
 
 #define KP_INST(n)                                                                                 \
-    static struct behavior_caps_word_data behavior_caps_word_data_##n = {.active = false};         \
-    static const struct behavior_caps_word_config behavior_caps_word_config_##n = {                \
+    BUILD_ASSERT(DT_INST_PROP_LEN(n, continue_list) <= ZMK_BCFG_MAX_CONTINUATIONS,                 \
+                 "Caps word continue-list too long");                                              \
+    static const struct behavior_caps_word_config behavior_caps_word_defaults_##n = {              \
         .mods = DT_INST_PROP_OR(n, mods, MOD_LSFT),                                                \
         .continuations = {LISTIFY(DT_INST_PROP_LEN(n, continue_list), BREAK_ITEM, (, ), n)},       \
         .continuations_count = DT_INST_PROP_LEN(n, continue_list),                                 \
     };                                                                                             \
-    BEHAVIOR_DT_INST_DEFINE(n, NULL, NULL, &behavior_caps_word_data_##n,                           \
+    static struct behavior_caps_word_config behavior_caps_word_config_##n;                         \
+    static struct behavior_caps_word_data behavior_caps_word_data_##n = {                          \
+        .defaults = &behavior_caps_word_defaults_##n, .active = false};                            \
+    BEHAVIOR_DT_INST_DEFINE(n, behavior_caps_word_init, NULL, &behavior_caps_word_data_##n,        \
                             &behavior_caps_word_config_##n, POST_KERNEL,                           \
                             CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &behavior_caps_word_driver_api);
 

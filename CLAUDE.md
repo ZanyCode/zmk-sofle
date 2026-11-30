@@ -16,7 +16,8 @@ own RPC protocol (`zmk/app/proto/`). Plan, decisions and **current progress** ar
 `.\scripts\build.ps1` (Docker, `zmkfirmware/zmk-build-arm:4.1-branch`) builds every `build.yaml`
 target into `firmware/`: a `.uf2` (USB) and a `.zip` (Bluetooth update package) per target.
 `-Target <part of the artifact name>` builds one, `-Pristine` after removing a Kconfig/CMake
-option (CMake caches `-DCONFIG_*` values). The Windows host has no Python; all Python runs in the
+option (CMake caches `-DCONFIG_*` values) or changing a Kconfig default (the old value stays in
+the build's `.config`; check it there, e.g. the RPC thread's stack size). The Windows host has no Python; all Python runs in the
 container (scripts/build.sh).
 
 ## Flashing: unattended, with update.ps1

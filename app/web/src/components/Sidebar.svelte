@@ -5,9 +5,9 @@
   let { page = $bindable() }: { page: Page } = $props();
 
   const behaviorCount = $derived(
-    [...keyboard.behaviors.values()].filter((b) => ["behavior-hold-tap", "behavior-mod-morph", "behavior-tap-dance"].includes(b.type) && !["lt", "mt", "gresc", "sl"].includes(b.label)).length,
+    [...keyboard.behaviors.values()].filter((b) => b.inUse !== false && ["behavior-hold-tap", "behavior-mod-morph", "behavior-tap-dance"].includes(b.type) && !["lt", "mt", "gresc", "sl"].includes(b.label)).length,
   );
-  const macroCount = $derived([...keyboard.behaviors.values()].filter((b) => b.type.startsWith("behavior-macro")).length);
+  const macroCount = $derived([...keyboard.behaviors.values()].filter((b) => b.inUse !== false && b.type.startsWith("behavior-macro")).length);
 
   const items = $derived<{ id: Page; label: string; count?: number; icon: string }[]>([
     { id: "overview", label: "Overview", icon: "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z" },
@@ -66,7 +66,7 @@
         </div>
       {/if}
     </div>
-    <p class="note">Changes work on the keyboard at once; Save keeps them over a restart. The keymap is editable now; behaviors, combos and settings follow.</p>
+    <p class="note">Changes work on the keyboard at once; Save keeps them over a restart. Keymap, behaviors and macros are editable; combos and settings follow.</p>
   </div>
 </aside>
 

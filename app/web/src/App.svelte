@@ -2,8 +2,9 @@
   import Sidebar from "./components/Sidebar.svelte";
   import { keyboard } from "./lib/keyboard.svelte";
   import type { Page } from "./lib/pages";
-  import Catalogue from "./pages/Catalogue.svelte";
+  import Behaviors from "./pages/Behaviors.svelte";
   import Keymap from "./pages/Keymap.svelte";
+  import Macros from "./pages/Macros.svelte";
   import Overview from "./pages/Overview.svelte";
   import Upcoming from "./pages/Upcoming.svelte";
   import type { ConnectionPreference } from "./lib/types";
@@ -48,9 +49,9 @@
       {:else if page === "keymap"}
         <Keymap />
       {:else if page === "behaviors"}
-        <Catalogue show="behaviors" />
+        <Behaviors />
       {:else if page === "macros"}
-        <Catalogue show="macros" />
+        <Macros />
       {:else if page === "combos"}
         <Upcoming
           title="Combos & layer rules"

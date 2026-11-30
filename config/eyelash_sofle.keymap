@@ -6,6 +6,7 @@
 #include <behaviors.dtsi>
 #include <dt-bindings/zmk/keys.h>
 #include <dt-bindings/zmk/rgb.h>
+#include "behavior_slots.dtsi"
 
 #define HM_TAPPING_TERM 300
 #define HM_TAPPING_TERM_FAST 200

@@ -4,6 +4,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { host } from "./host";
 import { legendFor, typedChar, usageOf, type Legend } from "./legends";
 import type {
+  BehaviorConfig,
   BehaviorDetails,
   ConnectionPreference,
   DeviceInfo,
@@ -33,6 +34,8 @@ class Keyboard {
   layout = $state<PhysicalLayout | null>(null);
   keymap = $state<Keymap | null>(null);
   behaviors = $state<Map<number, BehaviorDetails>>(new Map());
+  /** Settings of the configurable behaviors in use (hold-taps, macros, ...), by behavior id. */
+  configs = $state<Map<number, BehaviorConfig>>(new Map());
   loadingKeymap = $state(false);
   /** The keyboard has keymap changes that are not saved to its flash yet. */
   unsaved = $state(false);
@@ -124,6 +127,7 @@ class Keyboard {
         if (d) behaviors.set(id, d);
       }
       this.behaviors = behaviors;
+      await this.loadConfigs();
 
       const keymap = (await this.rpc({ keymap: { getKeymap: true } })).keymap?.getKeymap ?? null;
       for (const layer of keymap?.layers ?? []) layer.sensorBindings ??= [];
@@ -133,6 +137,26 @@ class Keyboard {
       this.loadingKeymap = false;
     }
   }
+
+  /** Settings of every configurable behavior in use (free slots are left out). */
+  async loadConfigs() {
+    const configs = new Map<number, BehaviorConfig>();
+    for (const b of this.behaviors.values()) {
+      if (!b.configurable || b.inUse === false) continue;
+      const c = (await this.rpc({ behaviors: { getConfig: { behaviorId: b.id } } })).behaviors?.getConfig;
+      if (c) configs.set(b.id, c);
+    }
+    this.configs = configs;
+  }
+
+  /** Re-reads one behavior's details (name, in use, customized) after a change. */
+  async refreshBehavior(id: number) {
+    const d = (await this.rpc({ behaviors: { getBehaviorDetails: { behaviorId: id } } })).behaviors?.getBehaviorDetails;
+    if (d) this.behaviors = new Map(this.behaviors).set(id, d);
+  }
+
+  /** A behavior's name for people: the one given in the app, else the firmware's. */
+  behaviorName = (b: BehaviorDetails | undefined): string => (b ? b.name || b.displayName || b.label : "?");
 
   /** A layer's name for people: its own name, else "Base" or "Layer n". */
   layerName = (id: number): string => {

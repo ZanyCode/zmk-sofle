@@ -199,7 +199,7 @@
       <span class="label">Timing profile</span>
       <select class="field" value={behavior.id} onchange={(e) => switchBehavior(keyboard.behaviors.get(Number(e.currentTarget.value))!)}>
         {#each options as b (b.id)}
-          <option value={b.id}>&{b.label}{b.displayName !== b.label ? ` · ${b.displayName}` : ""}{isLayerParam(b) ? " (hold: layer)" : ""}</option>
+          <option value={b.id}>&{b.label}{(b.name || b.displayName) !== b.label ? ` · ${b.name || b.displayName}` : ""}{isLayerParam(b) ? " (hold: layer)" : ""}</option>
         {/each}
       </select>
     </label>
@@ -223,7 +223,7 @@
     <div class="list" role="radiogroup" aria-label="Which one">
       {#each options as b (b.id)}
         <button role="radio" class="item" aria-checked={b.id === binding.behaviorId} onclick={() => switchBehavior(b)}>
-          <span class="name">{b.type === "behavior-transparent" && isBase ? "Nothing (base layer)" : b.displayName}</span>
+          <span class="name">{b.type === "behavior-transparent" && isBase ? "Nothing (base layer)" : b.name || b.displayName}</span>
           <span class="mono muted">&{b.label}</span>
           {#if DESCRIBE[b.type]}<span class="desc">{DESCRIBE[b.type]}</span>{/if}
         </button>

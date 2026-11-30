@@ -1,6 +1,6 @@
-using SofleManager.Core;
+﻿using SofleManager.Core;
 
-// sofle [info [--json]|status|keymap [--json]|live|selftest|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
+// sofle [info [--json]|status|keymap [--json]|live|selftest|behavior <label> ...|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
 var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "info";
 if (command == "chars")
 {
@@ -39,8 +39,10 @@ try
             break;
         case "selftest":
             return await SelfTest(client);
+        case "behavior":
+            return await BehaviorCommand(client, args);
         default:
-            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, chars or update-mode.");
+            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, behavior, chars or update-mode.");
             return 2;
     }
     return 0;
@@ -78,6 +80,59 @@ static async Task<int> EnterUpdateMode(RpcClient client, string[] args)
             Console.Error.WriteLine($"The keyboard could not start update mode ({result}).");
             return 1;
     }
+}
+
+// sofle behavior <label> [--set <BehaviorConfig as JSON> | --defaults] [--save]
+// Shows a behavior's settings as JSON; --set / --defaults changes them live, --save stores all
+// unsaved changes (keymap and behaviors) on the keyboard.
+static async Task<int> BehaviorCommand(RpcClient client, string[] args)
+{
+    var label = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--"));
+    if (label == null)
+    {
+        Console.Error.WriteLine("Usage: sofle behavior <label> [--set <json> | --defaults] [--save]");
+        return 2;
+    }
+    var behavior = (await ReadBehaviors(client)).Values.FirstOrDefault(b => b.Label == label || b.Name == label);
+    if (behavior == null || !behavior.Configurable)
+    {
+        Console.Error.WriteLine(behavior == null ? $"No behavior '{label}'." : $"'{label}' has no settings.");
+        return 1;
+    }
+    async Task<Zmk.Behaviors.Response> Call(Zmk.Behaviors.Request r) =>
+        (await client.CallAsync(new Zmk.Studio.Request { Behaviors = r })).Behaviors;
+    async Task<Zmk.Behaviors.BehaviorConfig> Get(bool defaults) => (await Call(new Zmk.Behaviors.Request
+        { GetConfig = new Zmk.Behaviors.GetBehaviorConfigRequest { BehaviorId = behavior.Id, Defaults = defaults } })).GetConfig;
+
+    var json = Array.IndexOf(args, "--set") is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    var config = json != null ? Zmk.Behaviors.BehaviorConfig.Parser.ParseJson(json)
+        : args.Contains("--defaults") ? await Get(true) : null;
+    if (config != null)
+    {
+        var result = (await Call(new Zmk.Behaviors.Request
+            { SetConfig = new Zmk.Behaviors.SetBehaviorConfigRequest { BehaviorId = behavior.Id, Config = config } })).SetConfig;
+        if (result != Zmk.Behaviors.SetBehaviorConfigResult.SetBehaviorConfigOk)
+        {
+            Console.Error.WriteLine($"Refused: {result}");
+            return 1;
+        }
+    }
+    if (args.Contains("--save"))
+    {
+        var save = (await client.CallAsync(new Zmk.Studio.Request { Keymap = new Zmk.Keymap.Request { SaveChanges = true } })).Keymap.SaveChanges;
+        if (save.ResultCase != Zmk.Keymap.SaveChangesResponse.ResultOneofCase.Ok)
+        {
+            Console.Error.WriteLine($"Save failed: {save}");
+            return 1;
+        }
+    }
+    var details = (await client.CallAsync(new Zmk.Studio.Request
+    {
+        Behaviors = new Zmk.Behaviors.Request { GetBehaviorDetails = new Zmk.Behaviors.GetBehaviorDetailsRequest { BehaviorId = behavior.Id } },
+    })).Behaviors.GetBehaviorDetails;
+    Console.WriteLine($"{label}: customized {details.Customized}, in use {details.InUse}, slot {details.Slot}");
+    Console.WriteLine(Google.Protobuf.JsonFormatter.Default.Format(await Get(false)));
+    return 0;
 }
 
 static void PrintInfo(Zmk.Device.Info info)
@@ -340,6 +395,94 @@ static async Task<int> SelfTest(RpcClient client)
             keymap = await ReadKeymap();
             return keymap.Layers.Count == before.Layers.Count && keymap.AvailableLayers == before.AvailableLayers
                 ? null : $"after discard: {keymap.Layers.Count} layers, {keymap.AvailableLayers} free";
+        });
+
+        // Behavior settings (phase 3).
+        async Task<Zmk.Behaviors.Response> Behaviors(Zmk.Behaviors.Request request) =>
+            (await client.CallAsync(new Zmk.Studio.Request { Behaviors = request })).Behaviors;
+        async Task<Zmk.Behaviors.BehaviorConfig> GetConfig(uint id, bool defaults = false) =>
+            (await Behaviors(new Zmk.Behaviors.Request
+                { GetConfig = new Zmk.Behaviors.GetBehaviorConfigRequest { BehaviorId = id, Defaults = defaults } })).GetConfig;
+        async Task<Zmk.Behaviors.SetBehaviorConfigResult> SetConfig(uint id, Zmk.Behaviors.BehaviorConfig config) =>
+            (await Behaviors(new Zmk.Behaviors.Request
+                { SetConfig = new Zmk.Behaviors.SetBehaviorConfigRequest { BehaviorId = id, Config = config } })).SetConfig;
+        const Zmk.Behaviors.SetBehaviorConfigResult ConfigOk = Zmk.Behaviors.SetBehaviorConfigResult.SetBehaviorConfigOk;
+
+        var hm = behaviors.Values.FirstOrDefault(b => b.Label == "hm_l");
+        await Check("behaviors.get_config: hm_l is a configurable hold-tap", async () =>
+        {
+            if (hm == null) return "no hm_l";
+            if (!hm.Configurable) return "hm_l is not configurable (firmware older than phase 3?)";
+            var c = await GetConfig(hm.Id);
+            return c.HoldTap == null ? $"config is {c.ConfigCase}" : c.HoldTap.TappingTermMs > 0 ? null : "tapping term 0";
+        });
+
+        await Check("behaviors.set_config + discard (hm_l tapping term)", async () =>
+        {
+            if (hm == null || !hm.Configurable) return "hm_l not configurable";
+            var step = "get";
+            try
+            {
+                var original = await GetConfig(hm.Id);
+                var changed = original.Clone();
+                changed.HoldTap.TappingTermMs += 50;
+                step = "set";
+                var set = await SetConfig(hm.Id, changed);
+                if (set != ConfigOk) return $"set: {set}";
+                step = "get after set";
+                if ((await GetConfig(hm.Id)).HoldTap.TappingTermMs != changed.HoldTap.TappingTermMs) return "not applied";
+                step = "unsaved";
+                if (!await Unsaved()) return "no unsaved changes after a set";
+                step = "discard";
+                await Discard();
+                step = "get after discard";
+                var after = await GetConfig(hm.Id);
+                return after.Equals(original) ? null : $"after discard: {after}";
+            }
+            catch (Exception e) { return $"{step}: {e.Message}"; }
+        });
+
+        var slot = behaviors.Values.FirstOrDefault(b => b.Slot && !b.InUse && b.Type == "behavior-hold-tap");
+        await Check("free slot: take, refused to free while bound, discard", async () =>
+        {
+            if (slot == null) return "no free hold-tap slot";
+            var config = await GetConfig(slot.Id);
+            config.InUse = true;
+            config.Name = "Selftest";
+            var set = await SetConfig(slot.Id, config);
+            if (set != ConfigOk) return $"take: {set}";
+            var details = (await Behaviors(new Zmk.Behaviors.Request
+                { GetBehaviorDetails = new Zmk.Behaviors.GetBehaviorDetailsRequest { BehaviorId = slot.Id } })).GetBehaviorDetails;
+            if (!details.InUse || details.Name != "Selftest") return $"details: in use {details.InUse}, name \"{details.Name}\"";
+            var bound = (await Keymap(new Zmk.Keymap.Request
+            {
+                SetLayerBinding = new Zmk.Keymap.SetLayerBindingRequest
+                {
+                    LayerId = last.Id, KeyPosition = 2,
+                    Binding = new Zmk.Keymap.BehaviorBinding { BehaviorId = (int)slot.Id, Param1 = 0x070004, Param2 = 0x070005 },
+                },
+            })).SetLayerBinding;
+            if (bound != Zmk.Keymap.SetLayerBindingResponse.SetLayerBindingRespOk) return $"bind: {bound}";
+            config.InUse = false;
+            var free = await SetConfig(slot.Id, config);
+            if (free != Zmk.Behaviors.SetBehaviorConfigResult.SetBehaviorConfigErrInUse) return $"freeing a bound slot: {free}";
+            await Discard();
+            var after = await GetConfig(slot.Id);
+            return !after.InUse && after.Name == "" ? null : $"after discard: in use {after.InUse}, name \"{after.Name}\"";
+        });
+
+        var macroSlot = behaviors.Values.FirstOrDefault(b => b.Slot && !b.InUse && b.Type == "behavior-macro");
+        await Check("macro running itself is refused (loop)", async () =>
+        {
+            if (macroSlot == null) return "no free macro slot";
+            var config = await GetConfig(macroSlot.Id);
+            config.InUse = true;
+            config.Macro.Steps.Clear();
+            config.Macro.Steps.Add(new Zmk.Behaviors.MacroStep
+                { Type = Zmk.Behaviors.MacroStepType.MacroStepBehavior, Binding = new Zmk.Behaviors.Binding { BehaviorId = macroSlot.Id } });
+            var set = await SetConfig(macroSlot.Id, config);
+            if (await Unsaved()) await Discard();
+            return set == Zmk.Behaviors.SetBehaviorConfigResult.SetBehaviorConfigErrLoop ? null : $"set: {set}";
         });
 
         if (await Unsaved())

@@ -1,0 +1,6 @@
+zmk.behaviors.BehaviorConfig.name max_size:24
+zmk.behaviors.HoldTapConfig.hold_trigger_key_positions max_count:80
+zmk.behaviors.MacroConfig.steps max_count:@CONFIG_ZMK_BEHAVIOR_CONFIG_MACRO_MAX_STEPS@
+zmk.behaviors.TapDanceConfig.bindings max_count:@CONFIG_ZMK_BEHAVIOR_CONFIG_TAP_DANCE_MAX_BINDINGS@
+zmk.behaviors.CapsWordConfig.continue_list max_count:32
+zmk.behaviors.KeyRepeatConfig.usage_pages max_count:4

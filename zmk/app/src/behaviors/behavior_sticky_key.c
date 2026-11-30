@@ -10,6 +10,7 @@
 #include <drivers/behavior.h>
 #include <zephyr/logging/log.h>
 #include <zmk/behavior.h>
+#include <zmk/behavior_config.h>
 
 #include <zmk/matrix.h>
 #include <zmk/endpoints.h>
@@ -30,12 +31,19 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #define ZMK_BHV_STICKY_KEY_POSITION_FREE UINT32_MAX
 
+// Local change: the config lives in RAM (dev->config points to a copy of the devicetree
+// defaults) so the management app can change it at runtime, see zmk/behavior_config.h.
 struct behavior_sticky_key_config {
     uint32_t release_after_ms;
     bool quick_release;
     bool lazy;
     bool ignore_modifiers;
     struct zmk_behavior_binding behavior;
+};
+
+struct behavior_sticky_key_data {
+    struct zmk_bcfg_common common; // must stay first
+    const struct behavior_sticky_key_config *defaults;
 };
 
 struct active_sticky_key {
@@ -236,12 +244,54 @@ static int sticky_key_parameter_domains(const struct device *sk,
 
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
 
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
+static int sticky_key_config_get(const struct device *dev, struct zmk_bcfg *out, bool defaults) {
+    const struct behavior_sticky_key_data *data = dev->data;
+    const struct behavior_sticky_key_config *cfg = defaults ? data->defaults : dev->config;
+
+    out->type = ZMK_BCFG_STICKY_KEY;
+    out->sticky_key.release_after_ms = cfg->release_after_ms;
+    out->sticky_key.quick_release = cfg->quick_release;
+    out->sticky_key.lazy = cfg->lazy;
+    out->sticky_key.ignore_modifiers = cfg->ignore_modifiers;
+    out->sticky_key.behavior = zmk_behavior_get_local_id(cfg->behavior.behavior_dev);
+    return 0;
+}
+
+static int sticky_key_config_set(const struct device *dev, const struct zmk_bcfg *in) {
+    struct behavior_sticky_key_config *cfg = (struct behavior_sticky_key_config *)dev->config;
+    struct zmk_bcfg_binding b = {.behavior = in->sticky_key.behavior};
+    struct zmk_behavior_binding binding;
+    int ret = zmk_bcfg_binding_to(&binding, &b);
+    if (ret < 0) {
+        return ret;
+    }
+
+    cfg->release_after_ms = in->sticky_key.release_after_ms;
+    cfg->quick_release = in->sticky_key.quick_release;
+    cfg->lazy = in->sticky_key.lazy;
+    cfg->ignore_modifiers = in->sticky_key.ignore_modifiers;
+    cfg->behavior = binding;
+    return 0;
+}
+
+static const struct zmk_bcfg_driver_api sticky_key_config_api = {
+    .get = sticky_key_config_get,
+    .set = sticky_key_config_set,
+};
+
+#endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
 static const struct behavior_driver_api behavior_sticky_key_driver_api = {
     .binding_pressed = on_sticky_key_binding_pressed,
     .binding_released = on_sticky_key_binding_released,
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
     .get_parameter_metadata = sticky_key_parameter_domains,
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    .config = &sticky_key_config_api,
+#endif
 };
 
 static int sticky_key_keycode_state_changed_listener(const zmk_event_t *eh);
@@ -373,6 +423,10 @@ void behavior_sticky_key_timer_handler(struct k_work *item) {
 
 static int behavior_sticky_key_init(const struct device *dev) {
     static bool init_first_run = true;
+    const struct behavior_sticky_key_data *data = dev->data;
+
+    *(struct behavior_sticky_key_config *)dev->config = *data->defaults;
+
     if (init_first_run) {
         for (int i = 0; i < ZMK_BHV_STICKY_KEY_MAX_HELD; i++) {
             k_work_init_delayable(&active_sticky_keys[i].release_timer,
@@ -385,14 +439,17 @@ static int behavior_sticky_key_init(const struct device *dev) {
 }
 
 #define KP_INST(n)                                                                                 \
-    static const struct behavior_sticky_key_config behavior_sticky_key_config_##n = {              \
+    static const struct behavior_sticky_key_config behavior_sticky_key_defaults_##n = {            \
         .behavior = ZMK_KEYMAP_EXTRACT_BINDING(0, DT_DRV_INST(n)),                                 \
         .release_after_ms = DT_INST_PROP(n, release_after_ms),                                     \
         .quick_release = DT_INST_PROP(n, quick_release),                                           \
         .lazy = DT_INST_PROP(n, lazy),                                                             \
         .ignore_modifiers = DT_INST_PROP(n, ignore_modifiers),                                     \
     };                                                                                             \
-    BEHAVIOR_DT_INST_DEFINE(n, behavior_sticky_key_init, NULL, NULL,                               \
+    static struct behavior_sticky_key_config behavior_sticky_key_config_##n;                       \
+    static struct behavior_sticky_key_data behavior_sticky_key_data_##n = {                        \
+        .defaults = &behavior_sticky_key_defaults_##n};                                            \
+    BEHAVIOR_DT_INST_DEFINE(n, behavior_sticky_key_init, NULL, &behavior_sticky_key_data_##n,      \
                             &behavior_sticky_key_config_##n, POST_KERNEL,                          \
                             CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &behavior_sticky_key_driver_api);
 

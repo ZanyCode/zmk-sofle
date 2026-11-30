@@ -4,7 +4,8 @@
 // Layers are referred to by id (stable), not by their position in the list.
 
 import { keyboard } from "./keyboard.svelte";
-import type { BehaviorDetails, Binding, KeymapRequest, KeymapResponse, Layer } from "./types";
+import type { BehaviorConfig, BehaviorDetails, Binding, KeymapRequest, KeymapResponse, Layer } from "./types";
+import { usesOf } from "./behaviors";
 
 interface Op {
   label: string;
@@ -33,6 +34,25 @@ function explain(code: string | undefined): string {
       return "The keyboard does not know this behavior.";
     case "SET_LAYER_BINDING_RESP_INVALID_PARAMETERS":
       return "The keyboard refused these parameters for the behavior.";
+    default:
+      return `The keyboard refused the change (${code ?? "no answer"}).`;
+  }
+}
+
+export const cloneConfig = (c: BehaviorConfig): BehaviorConfig => JSON.parse(JSON.stringify(c));
+
+function explainConfig(code: string | undefined): string {
+  switch (code) {
+    case "SET_BEHAVIOR_CONFIG_ERR_IN_USE":
+      return "It is still on a key or used by another behavior.";
+    case "SET_BEHAVIOR_CONFIG_ERR_LOOP":
+      return "That would make the behavior run itself (directly or through another one).";
+    case "SET_BEHAVIOR_CONFIG_ERR_UNKNOWN_BEHAVIOR":
+      return "It refers to a behavior the keyboard does not have.";
+    case "SET_BEHAVIOR_CONFIG_ERR_INVALID":
+      return "The keyboard refused these settings (a value out of range, or a key the behavior cannot send).";
+    case "SET_BEHAVIOR_CONFIG_ERR_NOT_CONFIGURABLE":
+      return "This behavior cannot be changed without a firmware update.";
     default:
       return `The keyboard refused the change (${code ?? "no answer"}).`;
   }
@@ -191,6 +211,66 @@ class Editor {
     });
   }
 
+  // ---- Behaviors: hold-taps, mod-morphs, macros, tap dances, ... ----
+
+  /** New settings for a configurable behavior (one undo step). */
+  setConfig(id: number, config: BehaviorConfig, label = "Change behavior") {
+    return this.#run(async () => {
+      const current = keyboard.configs.get(id);
+      if (!current) throw new Error("This behavior's settings are not loaded.");
+      const before = cloneConfig(current);
+      const after = cloneConfig(config);
+      if (JSON.stringify(before) === JSON.stringify(after)) return;
+      await this.#applyConfig(id, after);
+      this.#push({ label, undo: () => this.#applyConfig(id, before), redo: () => this.#applyConfig(id, after) });
+    });
+  }
+
+  /**
+   * A new behavior of a type, in a free slot of the firmware. Starts from the slot's defaults, or
+   * as a copy of `copyFrom`; `init` adjusts the settings. Returns the new behavior's id.
+   */
+  createBehavior(type: string, name: string, init?: (c: BehaviorConfig) => void, copyFrom?: number): Promise<number | undefined> {
+    return this.#run(async () => {
+      const slot = [...keyboard.behaviors.values()].find((b) => b.slot && b.inUse === false && b.type === type);
+      if (!slot) {
+        throw new Error("No free slot left for this kind of behavior. config/behavior_slots.dtsi has more (needs a firmware update).");
+      }
+      const freed = await this.#defaults(slot.id);
+      const source = copyFrom === undefined ? undefined : keyboard.configs.get(copyFrom);
+      const config = cloneConfig(source ?? freed);
+      config.name = name;
+      config.inUse = true;
+      init?.(config);
+      await this.#applyConfig(slot.id, config);
+      this.#push({
+        label: copyFrom === undefined ? "New behavior" : "Duplicate behavior",
+        undo: () => this.#applyConfig(slot.id, freed),
+        redo: () => this.#applyConfig(slot.id, config),
+      });
+      return slot.id;
+    });
+  }
+
+  /** Frees the slot of a behavior created in the app. Refused while a key or behavior uses it. */
+  deleteBehavior(id: number) {
+    return this.#run(async () => {
+      if (!keyboard.behaviors.get(id)?.slot) throw new Error("Only behaviors created in the app can be deleted.");
+      const uses = usesOf(id);
+      if (uses.length) throw new Error(`Still used by ${uses.slice(0, 3).join(", ")}${uses.length > 3 ? " …" : ""}. Change those first.`);
+      const before = cloneConfig(keyboard.configs.get(id)!);
+      const freed = await this.#defaults(id);
+      await this.#applyConfig(id, freed);
+      this.#push({ label: "Delete behavior", undo: () => this.#applyConfig(id, before), redo: () => this.#applyConfig(id, freed) });
+    });
+  }
+
+  /** Back to the firmware's settings (and name) for one behavior from the keymap file. */
+  async resetBehavior(id: number) {
+    const defaults = await this.#run(() => this.#defaults(id));
+    if (defaults) await this.setConfig(id, defaults, "Reset behavior");
+  }
+
   undo() {
     return this.#run(async () => {
       const op = this.#undo.at(-1);
@@ -276,6 +356,10 @@ class Editor {
 
   async #reload() {
     keyboard.keymap = (await keyboard.rpc({ keymap: { getKeymap: true } })).keymap?.getKeymap ?? keyboard.keymap;
+    for (const layer of keyboard.keymap?.layers ?? []) layer.sensorBindings ??= [];
+    // Behaviors went back too: names, slots in use, settings.
+    for (const b of [...keyboard.behaviors.values()]) if (b.configurable) await keyboard.refreshBehavior(b.id);
+    await keyboard.loadConfigs();
     keyboard.unsaved = !!(await this.#keymap({ checkUnsavedChanges: true })).checkUnsavedChanges;
     this.clearHistory();
   }
@@ -296,6 +380,23 @@ class Editor {
     const index = keyboard.keymap?.layers.findIndex((l) => l.id === id) ?? -1;
     if (index < 0) throw new Error(`Layer ${id} is gone.`);
     return index;
+  }
+
+  async #defaults(id: number): Promise<BehaviorConfig> {
+    const c = (await keyboard.rpc({ behaviors: { getConfig: { behaviorId: id, defaults: true } } })).behaviors?.getConfig;
+    if (!c) throw new Error("The keyboard sent no settings for this behavior.");
+    return { ...c, name: "" };
+  }
+
+  async #applyConfig(id: number, config: BehaviorConfig) {
+    const r = await keyboard.rpc({ behaviors: { setConfig: { behaviorId: id, config } } });
+    const code = r.behaviors?.setConfig;
+    if (code !== "SET_BEHAVIOR_CONFIG_OK") throw new Error(explainConfig(code));
+    const configs = new Map(keyboard.configs);
+    if (config.inUse) configs.set(id, cloneConfig(config));
+    else configs.delete(id);
+    keyboard.configs = configs;
+    await keyboard.refreshBehavior(id);
   }
 
   async #applyAll(changes: BindingChange[]) {

@@ -15,6 +15,7 @@ LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 #include <zmk/keymap.h>
 #include <zmk/studio/rpc.h>
 #include <zmk/physical_layouts.h>
+#include <zmk/behavior_config.h>
 
 #include <pb_encode.h>
 
@@ -249,7 +250,13 @@ zmk_studio_Response check_unsaved_changes(const zmk_studio_Request *req) {
     int layout_changes = zmk_physical_layouts_check_unsaved_selection();
     int keymap_changes = zmk_keymap_check_unsaved_changes();
 
-    return KEYMAP_RESPONSE(check_unsaved_changes, layout_changes > 0 || keymap_changes > 0);
+    bool behavior_changes = false;
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    behavior_changes = zmk_behavior_config_unsaved();
+#endif
+
+    return KEYMAP_RESPONSE(check_unsaved_changes,
+                           layout_changes > 0 || keymap_changes > 0 || behavior_changes);
 }
 
 static void map_errno_to_save_resp(int err, zmk_keymap_SaveChangesResponse *resp) {
@@ -282,6 +289,15 @@ zmk_studio_Response save_changes(const zmk_studio_Request *req) {
         return KEYMAP_RESPONSE(save_changes, resp);
     }
 
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    ret = zmk_behavior_config_save();
+    if (ret < 0) {
+        LOG_WRN("Failed to save behavior configs (%d)", ret);
+        map_errno_to_save_resp(ret, &resp);
+        return KEYMAP_RESPONSE(save_changes, resp);
+    }
+#endif
+
     ret = zmk_keymap_save_changes();
     if (ret < 0) {
         LOG_WRN("Failed to save keymap changes (%d)", ret);
@@ -306,6 +322,10 @@ zmk_studio_Response discard_changes(const zmk_studio_Request *req) {
     if (ret < 0) {
         return ZMK_RPC_SIMPLE_ERR(GENERIC);
     }
+
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    zmk_behavior_config_discard();
+#endif
 
     raise_zmk_studio_rpc_notification((struct zmk_studio_rpc_notification){
         .notification = KEYMAP_NOTIFICATION(unsaved_changes_status_changed, false)});

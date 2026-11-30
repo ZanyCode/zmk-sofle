@@ -100,6 +100,130 @@ export interface BehaviorDetails {
   label: string;
   /** "behavior-hold-tap", "behavior-key-press", ... */
   type: string;
+  /** Its settings can be changed at runtime (hold-taps, mod-morphs, macros, ...). */
+  configurable?: boolean;
+  /** A free slot: a spare instance the app takes for a new behavior. */
+  slot?: boolean;
+  /** False only for a free slot nobody took yet. */
+  inUse?: boolean;
+  /** Differs from the firmware (settings, name, or a slot in use). */
+  customized?: boolean;
+  /** The name given in the app; empty: displayName. */
+  name?: string;
+}
+
+// Runtime behavior configuration (behaviors.proto, phase 3).
+
+export interface ConfigBinding {
+  behaviorId: number;
+  param1: number;
+  param2: number;
+}
+
+export type HoldTapFlavor =
+  | "HOLD_TAP_FLAVOR_HOLD_PREFERRED"
+  | "HOLD_TAP_FLAVOR_BALANCED"
+  | "HOLD_TAP_FLAVOR_TAP_PREFERRED"
+  | "HOLD_TAP_FLAVOR_TAP_UNLESS_INTERRUPTED";
+
+export interface HoldTapConfig {
+  tappingTermMs: number;
+  /** -1: off. */
+  quickTapMs: number;
+  /** -1: off. */
+  requirePriorIdleMs: number;
+  flavor: HoldTapFlavor;
+  holdWhileUndecided: boolean;
+  holdWhileUndecidedLinger: boolean;
+  retroTap: boolean;
+  holdTriggerOnRelease: boolean;
+  holdBehaviorId: number;
+  tapBehaviorId: number;
+  holdTriggerKeyPositions: number[];
+}
+
+export interface ModMorphConfig {
+  normal: ConfigBinding;
+  morph: ConfigBinding;
+  mods: number;
+  keepMods: number;
+}
+
+export type MacroStepType =
+  | "MACRO_STEP_BEHAVIOR"
+  | "MACRO_STEP_TAP"
+  | "MACRO_STEP_PRESS"
+  | "MACRO_STEP_RELEASE"
+  | "MACRO_STEP_TAP_TIME"
+  | "MACRO_STEP_WAIT_TIME"
+  | "MACRO_STEP_PAUSE_FOR_RELEASE"
+  | "MACRO_STEP_PARAM_1TO1"
+  | "MACRO_STEP_PARAM_1TO2"
+  | "MACRO_STEP_PARAM_2TO1"
+  | "MACRO_STEP_PARAM_2TO2";
+
+export interface MacroStep {
+  type: MacroStepType;
+  /** The behavior for MACRO_STEP_BEHAVIOR, the time in param1 for the time steps. */
+  binding: ConfigBinding;
+}
+
+export interface MacroConfig {
+  waitMs: number;
+  tapMs: number;
+  /** 0, 1 or 2 parameters taken from the key: fixed by the firmware. */
+  params: number;
+  steps: MacroStep[];
+}
+
+export interface TapDanceConfig {
+  tappingTermMs: number;
+  bindings: ConfigBinding[];
+}
+
+export interface StickyKeyConfig {
+  releaseAfterMs: number;
+  quickRelease: boolean;
+  lazy: boolean;
+  ignoreModifiers: boolean;
+  behaviorId: number;
+}
+
+export interface CapsWordConfig {
+  mods: number;
+  /** Keycodes as &kp writes them. */
+  continueList: number[];
+}
+
+export interface KeyRepeatConfig {
+  usagePages: number[];
+}
+
+export interface BehaviorConfig {
+  name: string;
+  inUse: boolean;
+  holdTap?: HoldTapConfig;
+  modMorph?: ModMorphConfig;
+  macro?: MacroConfig;
+  tapDance?: TapDanceConfig;
+  stickyKey?: StickyKeyConfig;
+  capsWord?: CapsWordConfig;
+  keyRepeat?: KeyRepeatConfig;
+}
+
+export interface BehaviorsRequest {
+  listAllBehaviors?: boolean;
+  getBehaviorDetails?: { behaviorId: number };
+  getConfig?: { behaviorId: number; defaults?: boolean };
+  setConfig?: { behaviorId: number; config: BehaviorConfig };
+}
+
+export interface BehaviorsResponse {
+  listAllBehaviors?: { behaviors: number[] };
+  getBehaviorDetails?: BehaviorDetails;
+  getConfig?: BehaviorConfig;
+  /** "SET_BEHAVIOR_CONFIG_OK" or an error name. */
+  setConfig?: string;
 }
 
 // live.proto
@@ -149,7 +273,7 @@ export interface Request {
   core?: { resetSettings?: boolean };
   device?: { getInfo?: boolean; getStatus?: boolean };
   keymap?: KeymapRequest;
-  behaviors?: { listAllBehaviors?: boolean; getBehaviorDetails?: { behaviorId: number } };
+  behaviors?: BehaviorsRequest;
   live?: { subscribe?: boolean };
 }
 
@@ -159,7 +283,7 @@ export interface RequestResponse {
   core?: { resetSettings?: boolean };
   device?: { getInfo?: DeviceInfo; getStatus?: DeviceStatus };
   keymap?: KeymapResponse;
-  behaviors?: { listAllBehaviors?: { behaviors: number[] }; getBehaviorDetails?: BehaviorDetails };
+  behaviors?: BehaviorsResponse;
   live?: { subscribe?: { activeLayers: number } };
 }
 

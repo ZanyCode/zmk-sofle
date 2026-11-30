@@ -7,6 +7,7 @@
   import KnobEditor from "../components/KnobEditor.svelte";
   import { whereIs } from "../lib/board";
   import { copyBinding, editor } from "../lib/editor.svelte";
+  import { behaviorExportData } from "../lib/behaviors";
   import { BindingWriter, exportKeymap } from "../lib/export";
   import { host } from "../lib/host";
   import { keyboard } from "../lib/keyboard.svelte";
@@ -47,7 +48,7 @@
       const b = keyboard.behaviors.get(s.behaviorId);
       const text = b?.type === "behavior-sensor-rotate-var"
         ? `${keyLegend(s.param2, keyboard.chars).main} / ${keyLegend(s.param1, keyboard.chars).main}`
-        : (b?.displayName ?? "?");
+        : (b?.name || b?.displayName || "?");
       return { text, fallsThrough: i !== index };
     }
     return { text: "Nothing", fallsThrough: index > 0 };
@@ -213,15 +214,15 @@
       run: () => editor.resetToDefaults(),
     });
 
-  let exporting = $state<{ file: KeymapFile; text: string; warnings: string[]; changed: number; renumbered: boolean; written?: string; error?: string } | null>(null);
+  let exporting = $state<{ file: KeymapFile; text: string; warnings: string[]; changed: number; renumbered: boolean; behaviors: number; written?: string; error?: string } | null>(null);
   async function startExport() {
     try {
       const file = await host.call<KeymapFile>("readKeymapFile");
-      const result = exportKeymap(file.text, keyboard.keymap!, keyboard.behaviors);
+      const result = exportKeymap(file.text, keyboard.keymap!, keyboard.behaviors, await behaviorExportData());
       const before = new Set(file.text.split(/\r?\n/));
       const changed = result.text.split(/\r?\n/).filter((l) => !before.has(l)).length;
       ask = null;
-      exporting = { file, text: result.text, warnings: result.warnings, changed, renumbered: result.renumbered };
+      exporting = { file, text: result.text, warnings: result.warnings, changed, renumbered: result.renumbered, behaviors: result.behaviorsWritten };
       dialog?.showModal();
     } catch (e) {
       editor.error = (e as Error).message;
@@ -423,7 +424,7 @@
       <div class="dlg-actions"><button class="btn primary" onclick={() => dialog?.close()}>Done</button></div>
     {:else}
       <p>
-        Writes what the keyboard does now (all layers, names, order, knob) into
+        Writes what the keyboard does now (all layers, names, order, knob{exporting.behaviors ? `, and ${exporting.behaviors} changed behavior${exporting.behaviors === 1 ? "" : "s"}` : ""}) into
         <span class="mono">{exporting.file.path}</span>. The rest of the file stays as it is.
         {exporting.changed ? `${exporting.changed} line${exporting.changed === 1 ? "" : "s"} change.` : "Nothing changes: the file already matches."}
       </p>
@@ -432,8 +433,8 @@
       {/if}
       {#if exporting.error}<p class="err">{exporting.error}</p>{/if}
       <details>
-        <summary>Show the keymap node</summary>
-        <pre class="mono">{exporting.text.slice(exporting.text.search(/\n\s*keymap\s*\{/))}</pre>
+        <summary>Show the new file</summary>
+        <pre class="mono">{exporting.text}</pre>
       </details>
       <div class="dlg-actions">
         <button class="btn" onclick={() => dialog?.close()}>Cancel</button>

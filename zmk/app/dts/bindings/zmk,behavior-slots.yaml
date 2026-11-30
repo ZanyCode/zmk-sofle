@@ -1,0 +1,13 @@
+# Copyright (c) 2026 The ZMK Contributors
+# SPDX-License-Identifier: MIT
+
+description: |
+  Local addition for the management app: spare behavior instances ("free slots") that the app
+  can take and configure at runtime (see zmk/behavior_config.h). Listed slots start unused.
+
+compatible: "zmk,behavior-slots"
+
+properties:
+  behaviors:
+    type: phandles
+    required: true

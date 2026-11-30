@@ -180,16 +180,16 @@ export function legendFor(binding: Binding, ctx: LegendContext): Legend {
   if (DEVICE_TYPES.has(type) || type.startsWith("behavior-mouse")) {
     const param = constantName(b!, p1, "param1");
     const isBt = type === "behavior-bluetooth";
-    let main = param ?? b!.displayName;
+    let main = param ?? (b!.name || b!.displayName);
     if (isBt && p2 !== 0 && param) main = `${param.replace(/ Profile$/, "")} ${p2 + 1}`;
     return { kind: type.startsWith("behavior-mouse") ? "mouse" : "device", main: shorten(main),
-      hold: param ? shorten(b!.displayName) : undefined, description: param ? `${b!.displayName}: ${main}` : b!.displayName,
+      hold: param ? shorten((b!.name || b!.displayName)) : undefined, description: param ? `${(b!.name || b!.displayName)}: ${main}` : (b!.name || b!.displayName),
       code: `&${label}${b!.metadata.length && p1 ? ` ${p1}` : ""}${p2 ? ` ${p2}` : ""}` };
   }
 
   // Macros, mod-morphs, tap dances and anything custom: its name as the keymap writes it.
-  const name = b?.label || b?.displayName || "?";
-  return { kind: "macro", main: name, description: `${kindName(type)}: ${b?.displayName ?? name}`, code: `&${label}` };
+  const name = b?.name || b?.label || b?.displayName || "?";
+  return { kind: "macro", main: name, description: `${kindName(type)}: ${b?.name || b?.displayName || name}`, code: `&${label}` };
 }
 
 export function kindName(type: string): string {

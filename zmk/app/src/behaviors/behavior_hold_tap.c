@@ -17,6 +17,7 @@
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/keycode_state_changed.h>
 #include <zmk/behavior.h>
+#include <zmk/behavior_config.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -51,10 +52,12 @@ enum decision_moment {
     HT_QUICK_TAP,
 };
 
+// Local change: the config lives in RAM (dev->config points to a copy of the devicetree
+// defaults) so the management app can change it at runtime, see zmk/behavior_config.h.
 struct behavior_hold_tap_config {
     int tapping_term_ms;
-    char *hold_behavior_dev;
-    char *tap_behavior_dev;
+    const char *hold_behavior_dev;
+    const char *tap_behavior_dev;
     int quick_tap_ms;
     int require_prior_idle_ms;
     enum flavor flavor;
@@ -63,10 +66,12 @@ struct behavior_hold_tap_config {
     bool retro_tap;
     bool hold_trigger_on_release;
     int32_t hold_trigger_key_positions_len;
-    int32_t hold_trigger_key_positions[];
+    uint8_t hold_trigger_key_positions[ZMK_BCFG_MAX_POSITIONS];
 };
 
 struct behavior_hold_tap_data {
+    struct zmk_bcfg_common common; // must stay first
+    const struct behavior_hold_tap_config *defaults;
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
     struct behavior_parameter_metadata_set set;
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
@@ -715,12 +720,69 @@ static int hold_tap_parameter_metadata(const struct device *hold_tap,
 
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
 
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
+static int hold_tap_config_get(const struct device *dev, struct zmk_bcfg *out, bool defaults) {
+    const struct behavior_hold_tap_data *data = dev->data;
+    const struct behavior_hold_tap_config *cfg = defaults ? data->defaults : dev->config;
+    struct zmk_bcfg_hold_tap *ht = &out->hold_tap;
+
+    out->type = ZMK_BCFG_HOLD_TAP;
+    ht->tapping_term_ms = cfg->tapping_term_ms;
+    ht->quick_tap_ms = cfg->quick_tap_ms;
+    ht->require_prior_idle_ms = cfg->require_prior_idle_ms;
+    ht->flavor = cfg->flavor;
+    ht->hold_while_undecided = cfg->hold_while_undecided;
+    ht->hold_while_undecided_linger = cfg->hold_while_undecided_linger;
+    ht->retro_tap = cfg->retro_tap;
+    ht->hold_trigger_on_release = cfg->hold_trigger_on_release;
+    ht->hold = zmk_behavior_get_local_id(cfg->hold_behavior_dev);
+    ht->tap = zmk_behavior_get_local_id(cfg->tap_behavior_dev);
+    ht->positions_count = cfg->hold_trigger_key_positions_len;
+    memcpy(ht->positions, cfg->hold_trigger_key_positions, ht->positions_count);
+    return 0;
+}
+
+static int hold_tap_config_set(const struct device *dev, const struct zmk_bcfg *in) {
+    struct behavior_hold_tap_config *cfg = (struct behavior_hold_tap_config *)dev->config;
+    const struct zmk_bcfg_hold_tap *ht = &in->hold_tap;
+    const char *hold = zmk_behavior_find_behavior_name_from_local_id(ht->hold);
+    const char *tap = zmk_behavior_find_behavior_name_from_local_id(ht->tap);
+    if (!hold || !tap) {
+        return -ENOENT;
+    }
+
+    cfg->tapping_term_ms = ht->tapping_term_ms;
+    cfg->quick_tap_ms = ht->quick_tap_ms;
+    cfg->require_prior_idle_ms = ht->require_prior_idle_ms;
+    cfg->flavor = ht->flavor;
+    cfg->hold_while_undecided = ht->hold_while_undecided;
+    cfg->hold_while_undecided_linger = ht->hold_while_undecided_linger;
+    cfg->retro_tap = ht->retro_tap;
+    cfg->hold_trigger_on_release = ht->hold_trigger_on_release;
+    cfg->hold_behavior_dev = hold;
+    cfg->tap_behavior_dev = tap;
+    cfg->hold_trigger_key_positions_len = MIN(ht->positions_count, ZMK_BCFG_MAX_POSITIONS);
+    memcpy(cfg->hold_trigger_key_positions, ht->positions, cfg->hold_trigger_key_positions_len);
+    return 0;
+}
+
+static const struct zmk_bcfg_driver_api hold_tap_config_api = {
+    .get = hold_tap_config_get,
+    .set = hold_tap_config_set,
+};
+
+#endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
 static const struct behavior_driver_api behavior_hold_tap_driver_api = {
     .binding_pressed = on_hold_tap_binding_pressed,
     .binding_released = on_hold_tap_binding_released,
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
     .get_parameter_metadata = hold_tap_parameter_metadata,
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    .config = &hold_tap_config_api,
+#endif
 };
 
 static int position_state_changed_listener(const zmk_event_t *eh) {
@@ -845,6 +907,9 @@ void behavior_hold_tap_timer_work_handler(struct k_work *item) {
 
 static int behavior_hold_tap_init(const struct device *dev) {
     static bool init_first_run = true;
+    const struct behavior_hold_tap_data *data = dev->data;
+
+    *(struct behavior_hold_tap_config *)dev->config = *data->defaults;
 
     if (init_first_run) {
         for (int i = 0; i < ZMK_BHV_HOLD_TAP_MAX_HELD; i++) {
@@ -857,7 +922,7 @@ static int behavior_hold_tap_init(const struct device *dev) {
 }
 
 #define KP_INST(n)                                                                                 \
-    static const struct behavior_hold_tap_config behavior_hold_tap_config_##n = {                  \
+    static const struct behavior_hold_tap_config behavior_hold_tap_defaults_##n = {                \
         .tapping_term_ms = DT_INST_PROP(n, tapping_term_ms),                                       \
         .hold_behavior_dev = DEVICE_DT_NAME(DT_INST_PHANDLE_BY_IDX(n, bindings, 0)),               \
         .tap_behavior_dev = DEVICE_DT_NAME(DT_INST_PHANDLE_BY_IDX(n, bindings, 1)),                \
@@ -873,7 +938,9 @@ static int behavior_hold_tap_init(const struct device *dev) {
         .hold_trigger_key_positions = DT_INST_PROP(n, hold_trigger_key_positions),                 \
         .hold_trigger_key_positions_len = DT_INST_PROP_LEN(n, hold_trigger_key_positions),         \
     };                                                                                             \
-    static struct behavior_hold_tap_data behavior_hold_tap_data_##n = {};                          \
+    static struct behavior_hold_tap_config behavior_hold_tap_config_##n;                           \
+    static struct behavior_hold_tap_data behavior_hold_tap_data_##n = {                            \
+        .defaults = &behavior_hold_tap_defaults_##n};                                              \
     BEHAVIOR_DT_INST_DEFINE(n, behavior_hold_tap_init, NULL, &behavior_hold_tap_data_##n,          \
                             &behavior_hold_tap_config_##n, POST_KERNEL,                            \
                             CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &behavior_hold_tap_driver_api);

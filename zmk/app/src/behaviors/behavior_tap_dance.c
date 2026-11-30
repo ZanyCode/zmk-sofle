@@ -10,6 +10,7 @@
 #include <drivers/behavior.h>
 #include <zephyr/logging/log.h>
 #include <zmk/behavior.h>
+#include <zmk/behavior_config.h>
 #include <zmk/keymap.h>
 #include <zmk/matrix.h>
 #include <zmk/event_manager.h>
@@ -25,10 +26,17 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #define ZMK_BHV_TAP_DANCE_POSITION_FREE UINT32_MAX
 
+// Local change: the config lives in RAM (dev->config points to a copy of the devicetree
+// defaults) so the management app can change it at runtime, see zmk/behavior_config.h.
 struct behavior_tap_dance_config {
     uint32_t tapping_term_ms;
     size_t behavior_count;
-    const struct zmk_behavior_binding *behaviors;
+    struct zmk_behavior_binding behaviors[ZMK_BCFG_MAX_TAP_DANCE_BINDINGS];
+};
+
+struct behavior_tap_dance_data {
+    struct zmk_bcfg_common common; // must stay first
+    const struct behavior_tap_dance_config *defaults;
 };
 
 struct active_tap_dance {
@@ -199,12 +207,62 @@ void behavior_tap_dance_timer_handler(struct k_work *item) {
     release_tap_dance_behavior(tap_dance, tap_dance->release_at);
 }
 
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
+static int tap_dance_config_get(const struct device *dev, struct zmk_bcfg *out, bool defaults) {
+    const struct behavior_tap_dance_data *data = dev->data;
+    const struct behavior_tap_dance_config *cfg = defaults ? data->defaults : dev->config;
+
+    out->type = ZMK_BCFG_TAP_DANCE;
+    out->tap_dance.tapping_term_ms = cfg->tapping_term_ms;
+    out->tap_dance.count = MIN(cfg->behavior_count, ZMK_BCFG_MAX_TAP_DANCE_BINDINGS);
+    for (int i = 0; i < out->tap_dance.count; i++) {
+        zmk_bcfg_binding_from(&out->tap_dance.bindings[i], &cfg->behaviors[i]);
+    }
+    return 0;
+}
+
+static int tap_dance_config_set(const struct device *dev, const struct zmk_bcfg *in) {
+    struct behavior_tap_dance_config *cfg = (struct behavior_tap_dance_config *)dev->config;
+    struct zmk_behavior_binding bindings[ZMK_BCFG_MAX_TAP_DANCE_BINDINGS];
+    uint8_t count = in->tap_dance.count;
+
+    if (count < 1 || count > ZMK_BCFG_MAX_TAP_DANCE_BINDINGS) {
+        return -EINVAL;
+    }
+    for (int i = 0; i < count; i++) {
+        int ret = zmk_bcfg_binding_to(&bindings[i], &in->tap_dance.bindings[i]);
+        if (ret < 0) {
+            return ret;
+        }
+    }
+
+    cfg->tapping_term_ms = in->tap_dance.tapping_term_ms;
+    memcpy(cfg->behaviors, bindings, count * sizeof(bindings[0]));
+    // A tap dance in progress may have counted past the new end: keep those entries valid.
+    for (int i = count; i < ZMK_BCFG_MAX_TAP_DANCE_BINDINGS; i++) {
+        cfg->behaviors[i] = bindings[count - 1];
+    }
+    cfg->behavior_count = count;
+    return 0;
+}
+
+static const struct zmk_bcfg_driver_api tap_dance_config_api = {
+    .get = tap_dance_config_get,
+    .set = tap_dance_config_set,
+};
+
+#endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+
 static const struct behavior_driver_api behavior_tap_dance_driver_api = {
     .binding_pressed = on_tap_dance_binding_pressed,
     .binding_released = on_tap_dance_binding_released,
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
     .get_parameter_metadata = zmk_behavior_get_empty_param_metadata,
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
+    .config = &tap_dance_config_api,
+#endif
 };
 
 static int tap_dance_position_state_changed_listener(const zmk_event_t *eh);
@@ -244,6 +302,10 @@ static int tap_dance_position_state_changed_listener(const zmk_event_t *eh) {
 
 static int behavior_tap_dance_init(const struct device *dev) {
     static bool init_first_run = true;
+    const struct behavior_tap_dance_data *data = dev->data;
+
+    *(struct behavior_tap_dance_config *)dev->config = *data->defaults;
+
     if (init_first_run) {
         for (int i = 0; i < ZMK_BHV_TAP_DANCE_MAX_HELD; i++) {
             k_work_init_delayable(&active_tap_dances[i].release_timer,
@@ -261,14 +323,17 @@ static int behavior_tap_dance_init(const struct device *dev) {
     {LISTIFY(DT_INST_PROP_LEN(node, bindings), _TRANSFORM_ENTRY, (, ), DT_DRV_INST(node))}
 
 #define KP_INST(n)                                                                                 \
-    static const struct zmk_behavior_binding                                                       \
-        behavior_tap_dance_config_##n##_bindings[DT_INST_PROP_LEN(n, bindings)] =                  \
-            TRANSFORMED_BINDINGS(n);                                                               \
-    static const struct behavior_tap_dance_config behavior_tap_dance_config_##n = {                \
+    BUILD_ASSERT(DT_INST_PROP_LEN(n, bindings) <= ZMK_BCFG_MAX_TAP_DANCE_BINDINGS,                 \
+                 "Tap dance has more bindings than "                                               \
+                 "CONFIG_ZMK_BEHAVIOR_CONFIG_TAP_DANCE_MAX_BINDINGS");                             \
+    static const struct behavior_tap_dance_config behavior_tap_dance_defaults_##n = {              \
         .tapping_term_ms = DT_INST_PROP(n, tapping_term_ms),                                       \
-        .behaviors = behavior_tap_dance_config_##n##_bindings,                                     \
+        .behaviors = TRANSFORMED_BINDINGS(n),                                                      \
         .behavior_count = DT_INST_PROP_LEN(n, bindings)};                                          \
-    BEHAVIOR_DT_INST_DEFINE(n, behavior_tap_dance_init, NULL, NULL,                                \
+    static struct behavior_tap_dance_config behavior_tap_dance_config_##n;                         \
+    static struct behavior_tap_dance_data behavior_tap_dance_data_##n = {                          \
+        .defaults = &behavior_tap_dance_defaults_##n};                                             \
+    BEHAVIOR_DT_INST_DEFINE(n, behavior_tap_dance_init, NULL, &behavior_tap_dance_data_##n,        \
                             &behavior_tap_dance_config_##n, POST_KERNEL,                           \
                             CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &behavior_tap_dance_driver_api);
 
