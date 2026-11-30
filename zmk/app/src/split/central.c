@@ -17,6 +17,7 @@
 #include <zmk/event_manager.h>
 #include <zmk/events/battery_state_changed.h>
 #include <zmk/events/position_state_changed.h>
+#include <zmk/studio/live.h>
 #include <zmk/events/sensor_event.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
@@ -44,6 +45,7 @@ int zmk_split_transport_central_peripheral_event_handler(
                                                           ev.data.key_position_event.position,
                                                       .state = ev.data.key_position_event.pressed,
                                                       .timestamp = k_uptime_get()};
+        zmk_studio_live_position(state_ev.position, state_ev.state);
         return raise_zmk_position_state_changed(state_ev);
     }
 #if IS_ENABLED(CONFIG_ZMK_INPUT_SPLIT)

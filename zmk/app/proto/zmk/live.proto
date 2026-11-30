@@ -1,0 +1,58 @@
+// Live events for the management app: what happens on the keyboard as it happens. Sent only
+// after the app subscribed (subscription lasts until unsubscribe or a restart).
+
+syntax = "proto3";
+
+package zmk.live;
+
+message Request {
+    oneof request_type {
+        // true starts the events, false stops them.
+        bool subscribe = 1;
+    }
+}
+
+message Response {
+    oneof response_type {
+        State subscribe = 1;
+    }
+}
+
+// The state at the moment of subscribing, so the app starts from the truth.
+message State {
+    // Bit n set: layer id n is active (ids as in zmk.keymap.Layer.id).
+    uint32 active_layers = 1;
+}
+
+message Notification {
+    oneof notification_type {
+        // A physical key went down or up, before hold-taps or combos look at it.
+        KeyPosition position = 1;
+        // The active layers changed (bitmask as State.active_layers).
+        uint32 active_layers = 2;
+        // A key code was sent to the host: shows what a hold-tap, combo or macro resolved to.
+        Keycode keycode = 3;
+        // A half's battery level changed.
+        Battery battery = 4;
+    }
+}
+
+message KeyPosition {
+    uint32 position = 1;
+    bool pressed = 2;
+}
+
+message Keycode {
+    // HID usage page (7 keyboard, 12 consumer) and usage id.
+    uint32 usage_page = 1;
+    uint32 keycode = 2;
+    bool pressed = 3;
+    // Modifiers the key adds by itself (e.g. Shift for "!"), HID modifier bits.
+    uint32 implicit_modifiers = 4;
+}
+
+message Battery {
+    // false: left (central) half, true: right half.
+    bool right = 1;
+    uint32 percent = 2;
+}

@@ -28,6 +28,10 @@ message GetBehaviorDetailsResponse {
     uint32 id = 1;
     string display_name = 2;
     repeated BehaviorBindingParametersSet metadata = 3;
+    // Devicetree node label as the .keymap file writes it ("hm_l", "kp"); empty if none.
+    string label = 4;
+    // What kind of behavior it is: the first devicetree compatible without vendor ("behavior-hold-tap").
+    string type = 5;
 }
 
 message BehaviorBindingParametersSet {

@@ -32,15 +32,122 @@ export interface DeviceStatus {
   usbPowered: boolean;
 }
 
+// keymap.proto
+
+export interface KeyPhysicalAttrs {
+  /** Size and position in 1/100 key units, rotation in 1/100 degrees around (rx, ry). */
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  r: number;
+  rx: number;
+  ry: number;
+}
+
+export interface PhysicalLayout {
+  name: string;
+  keys: KeyPhysicalAttrs[];
+}
+
+export interface PhysicalLayouts {
+  activeLayoutIndex: number;
+  layouts: PhysicalLayout[];
+}
+
+export interface Binding {
+  behaviorId: number;
+  param1: number;
+  param2: number;
+}
+
+export interface Layer {
+  /** Stable id; active-layer bitmasks use it, not the position in the list. */
+  id: number;
+  name: string;
+  bindings: Binding[];
+}
+
+export interface Keymap {
+  layers: Layer[];
+  availableLayers: number;
+  maxLayerNameLength: number;
+}
+
+// behaviors.proto
+
+export interface ParameterValue {
+  name: string;
+  nil?: object;
+  constant?: number;
+  range?: { min: number; max: number };
+  hidUsage?: { keyboardMax: number; consumerMax: number };
+  layerId?: object;
+}
+
+export interface ParameterSet {
+  param1: ParameterValue[];
+  param2: ParameterValue[];
+}
+
+export interface BehaviorDetails {
+  id: number;
+  displayName: string;
+  metadata: ParameterSet[];
+  /** Devicetree node label as the .keymap writes it ("hm_l", "kp"). */
+  label: string;
+  /** "behavior-hold-tap", "behavior-key-press", ... */
+  type: string;
+}
+
+// live.proto
+
+export interface LiveNotification {
+  position?: { position: number; pressed: boolean };
+  activeLayers?: number;
+  keycode?: { usagePage: number; keycode: number; pressed: boolean; implicitModifiers: number };
+  battery?: { right: boolean; percent: number };
+}
+
 /** zmk.studio.Request without request_id (the host assigns it). */
 export interface Request {
   device?: { getInfo?: boolean; getStatus?: boolean };
+  keymap?: { getKeymap?: boolean; getPhysicalLayouts?: boolean };
+  behaviors?: { listAllBehaviors?: boolean; getBehaviorDetails?: { behaviorId: number } };
+  live?: { subscribe?: boolean };
 }
 
 /** zmk.studio.RequestResponse. */
 export interface RequestResponse {
   requestId: number;
   device?: { getInfo?: DeviceInfo; getStatus?: DeviceStatus };
+  keymap?: { getKeymap?: Keymap; getPhysicalLayouts?: PhysicalLayouts };
+  behaviors?: { listAllBehaviors?: { behaviors: number[] }; getBehaviorDetails?: BehaviorDetails };
+  live?: { subscribe?: { activeLayers: number } };
+}
+
+/** zmk.studio.Notification. */
+export interface Notification {
+  live?: LiveNotification;
 }
 
 export type ConnectionPreference = "auto" | "usb" | "bluetooth";
+
+// Host (C#) data: SofleManager.Core.WindowsKeyboardLayout.
+
+export interface KeyCharacters {
+  base: string;
+  shift: string;
+  altGr: string;
+  shiftAltGr: string;
+  /** Bit mask of dead levels: 1 base, 2 shift, 4 AltGr, 8 Shift+AltGr. */
+  dead: number;
+}
+
+export interface KeyboardLayoutInfo {
+  id: string;
+  name: string;
+  hasAltGr: boolean;
+  /** By HID keyboard usage (page 7), as a JSON object with numeric string keys. */
+  keys: Record<string, KeyCharacters>;
+}

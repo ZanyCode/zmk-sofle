@@ -1,157 +1,144 @@
 <script lang="ts">
-  import Badge from "./components/Badge.svelte";
-  import Card from "./components/Card.svelte";
-  import ConnectionBar from "./components/ConnectionBar.svelte";
-  import Facts from "./components/Facts.svelte";
-  import HalfCard from "./components/HalfCard.svelte";
+  import Sidebar from "./components/Sidebar.svelte";
   import { keyboard } from "./lib/keyboard.svelte";
+  import type { Page } from "./lib/pages";
+  import Catalogue from "./pages/Catalogue.svelte";
+  import Keymap from "./pages/Keymap.svelte";
+  import Overview from "./pages/Overview.svelte";
+  import Upcoming from "./pages/Upcoming.svelte";
+  import type { ConnectionPreference } from "./lib/types";
 
-  const info = $derived(keyboard.info);
-  const status = $derived(keyboard.status);
+  let page = $state<Page>("overview");
+  const connected = $derived(keyboard.state === "connected");
 
-  const output = $derived.by(() => {
-    if (!status) return "–";
-    switch (status.output) {
-      case "OUTPUT_USB":
-        return "USB";
-      case "OUTPUT_BLE":
-        return `Bluetooth, profile ${status.bleProfile + 1}${status.bleProfileConnected ? "" : " (no host)"}`;
-      default:
-        return "None";
-    }
-  });
-
-  const serial = $derived(
-    info?.serialNumber
-      ? Array.from(atob(info.serialNumber), (c) => c.charCodeAt(0).toString(16).padStart(2, "0").toUpperCase()).join("")
-      : "–",
-  );
-
-  const mismatch = $derived(!!info?.left?.commit && !!info?.right?.commit && info.left.commit !== info.right.commit);
+  const preferences: [ConnectionPreference, string][] = [["auto", "Auto"], ["usb", "USB"], ["bluetooth", "Bluetooth"]];
 </script>
 
-<div class="shell">
-  <header class="top">
-    <div class="brand">
-      <img src="./favicon.svg" alt="" width="26" height="26" />
-      <span>Sofle Manager</span>
-      {#if keyboard.isMock}<Badge tone="accent" text="Mock data" />{/if}
-    </div>
-    <ConnectionBar />
-  </header>
-
-  {#if keyboard.error}
-    <div class="error" role="alert">{keyboard.error}</div>
-  {/if}
+<div class="app">
+  <Sidebar bind:page />
 
   <main>
-    {#if keyboard.state !== "connected"}
-      <div class="empty">
-        <div class="empty-card">
-          <img src="./favicon.svg" alt="" width="56" height="56" />
-          <h1>Connect your keyboard</h1>
-          <p>
-            Plug the left half in by USB, or use Bluetooth if this PC is paired with it. <strong>Auto</strong> tries
-            USB first.
-          </p>
-          <button class="connect" disabled={keyboard.state === "connecting"} onclick={() => keyboard.connect()}>
-            {keyboard.state === "connecting" ? "Connecting …" : "Connect"}
-          </button>
+    <div class="content">
+      {#if keyboard.error}
+        <div class="error" role="alert">{keyboard.error}</div>
+      {/if}
+
+      {#if !connected}
+        <div class="connect">
+          <div class="card connect-card">
+            <span class="logo" aria-hidden="true">
+              <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"
+                ><path d="M3 7.5h7.5v10H3z M13.5 7.5H21v10h-7.5z M5.5 11h.01 M8 11h.01 M16 11h.01 M18.5 11h.01 M6 14.5h2 M16 14.5h2" /></svg
+              >
+            </span>
+            <h1>Connect your keyboard</h1>
+            <p>Plug the left half in by USB, or use Bluetooth if this PC is paired with it. Auto tries USB first.</p>
+            <div class="segmented" role="radiogroup" aria-label="Connect over">
+              {#each preferences as [id, label] (id)}
+                <button role="radio" aria-checked={keyboard.preference === id} onclick={() => (keyboard.preference = id)}>{label}</button>
+              {/each}
+            </div>
+            <button class="btn primary big" disabled={keyboard.state === "connecting"} onclick={() => keyboard.connect()}>
+              {keyboard.state === "connecting" ? "Connecting …" : "Connect"}
+            </button>
+          </div>
         </div>
-      </div>
-    {:else}
-      <div class="grid">
-        <HalfCard title="Left half" role="Central" half={status?.left} firmware={info?.left} {mismatch} />
-        <HalfCard title="Right half" role="Peripheral" half={status?.right} firmware={info?.right} {mismatch} />
-        <Card title="Keyboard">
-          <Facts
-            rows={[
-              { label: "Name", value: info?.name ?? "–" },
-              { label: "Output", value: output },
-              { label: "Power", value: status ? (status.usbPowered ? "USB cable" : "Battery") : "–" },
-              { label: "ZMK", value: info?.left?.zmkVersion ?? "–" },
-              { label: "Serial", value: serial, mono: true },
-              { label: "Protocol", value: info ? `v${info.protocolVersion}` : "–" },
-            ]}
-          />
-        </Card>
-      </div>
-    {/if}
+      {:else if page === "overview"}
+        <Overview go={(p) => (page = p)} />
+      {:else if page === "keymap"}
+        <Keymap />
+      {:else if page === "behaviors"}
+        <Catalogue show="behaviors" />
+      {:else if page === "macros"}
+        <Catalogue show="macros" />
+      {:else if page === "combos"}
+        <Upcoming
+          title="Combos & layer rules"
+          phase="Phase 4"
+          points={[
+            "see and edit combos: keys pressed together that do something else, with timing and the layers they work on",
+            "record a combo by pressing its keys on the keyboard",
+            "edit layer rules, like System turning on while Layer 1 and Layer 2 are held",
+          ]}
+        />
+      {:else}
+        <Upcoming
+          title="Device"
+          phase="Phase 5"
+          points={[
+            "name and clear Bluetooth profiles, choose where typing goes",
+            "idle and deep-sleep times, debounce",
+            "underglow and backlight: effect, colour, brightness, when they switch off",
+            "mouse-key speeds",
+            "export everything as ZMK files, snapshots, reset to the firmware's defaults",
+          ]}
+        />
+      {/if}
+    </div>
   </main>
 </div>
 
 <style>
-  .shell {
+  .app {
     height: 100%;
     display: flex;
+  }
+  main {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+  }
+  .content {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 24px 36px 28px;
+    display: flex;
     flex-direction: column;
-  }
-  .top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 14px 24px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--surface) 70%, transparent);
-    backdrop-filter: blur(12px);
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 650;
-    font-size: 15px;
+    gap: 20px;
   }
   .error {
-    margin: 16px 24px 0;
     padding: 10px 14px;
     border-radius: 10px;
-    background: color-mix(in srgb, var(--bad) 10%, transparent);
+    background: color-mix(in srgb, var(--bad) 12%, transparent);
     color: var(--bad);
     white-space: pre-line;
     user-select: text;
   }
-  main {
-    flex: 1;
-    padding: 24px;
-    overflow: auto;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 16px;
-    max-width: 1200px;
-  }
-  .empty {
-    height: 100%;
+  .connect {
+    min-height: calc(100vh - 140px);
     display: grid;
     place-items: center;
   }
-  .empty-card {
+  .connect-card {
+    max-width: 420px;
+    padding: 34px 32px 30px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     text-align: center;
-    max-width: 380px;
+    gap: 14px;
   }
-  .empty-card h1 {
-    font-size: 22px;
-    margin: 16px 0 6px;
-    letter-spacing: -0.01em;
-  }
-  .empty-card p {
-    color: var(--muted);
-    margin: 0;
-  }
-  .connect {
-    margin-top: 20px;
-    border: 0;
-    border-radius: 10px;
-    padding: 9px 22px;
+  .logo {
+    width: 56px;
+    height: 56px;
+    border-radius: 16px;
     background: var(--accent);
-    color: white;
-    font-weight: 550;
-    cursor: pointer;
+    color: var(--on-accent);
+    display: grid;
+    place-items: center;
   }
-  .connect:disabled {
-    opacity: 0.6;
+  .connect-card h1 {
+    margin: 4px 0 0;
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 650;
+  }
+  .connect-card p {
+    margin: 0;
+    color: var(--muted);
+  }
+  .big {
+    width: 100%;
+    height: 44px;
   }
 </style>

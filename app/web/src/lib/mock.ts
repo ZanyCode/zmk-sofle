@@ -1,21 +1,162 @@
-// Stand-in for the C# host when the web app runs in a normal browser: sample data, so the UI can
-// be styled without the app or the keyboard.
+// Stand-in for the C# host when the web app runs in a normal browser: sample data close to the
+// real keyboard (its physical layout, keymap and behaviors, EurKEY characters) and a loop of
+// live events, so the UI can be styled without the app or the keyboard.
 
 import type { Host } from "./host";
-import type { DeviceInfo, DeviceStatus, Request } from "./types";
+import eurkey from "./eurkey.json";
+import type {
+  BehaviorDetails,
+  DeviceInfo,
+  DeviceStatus,
+  Keymap,
+  KeyboardLayoutInfo,
+  KeyPhysicalAttrs,
+  Notification,
+  ParameterValue,
+  Request,
+} from "./types";
+
+// boards/eyelash/eyelash_sofle/eyelash_sofle-layouts.dtsi: x, y, rotation, rx, ry.
+const COLX = [0, 100, 200, 300, 400, 500, -1, 1050, 1150, 1250, 1350, 1450, 1550];
+const COLY = [50, 50, 12, 0, 12, 12, -1, 12, 12, 0, 12, 50, 50];
+const CENTER = [[775, 12], [775, 212], [675, 112], [875, 112]];
+const ROW4 = [[650, 338, 0, 0, 0], [200, 412, 0, 0, 0], [300, 400, 0, 0, 0], [400, 412, 0, 0, 0],
+  [550, 412, 3000, 500, 412], [675, 362, 3000, 500, 412], [775, 112, 0, 0, 0], [875, 362, -3000, 1150, 412],
+  [1000, 412, -3000, 1150, 412], [1150, 412, 0, 0, 0], [1250, 400, 0, 0, 0], [1350, 412, 0, 0, 0]];
+
+function physicalKeys(): KeyPhysicalAttrs[] {
+  const keys: KeyPhysicalAttrs[] = [];
+  const add = (x: number, y: number, r = 0, rx = 0, ry = 0) => keys.push({ width: 100, height: 100, x, y, r, rx, ry });
+  for (let row = 0; row < 4; row++)
+    for (let c = 0; c < 13; c++) c === 6 ? add(CENTER[row][0], CENTER[row][1]) : add(COLX[c], COLY[c] + row * 100);
+  for (const [x, y, r, rx, ry] of ROW4) add(x, y, r, rx, ry);
+  return keys;
+}
+
+const hid: ParameterValue = { name: "Key", hidUsage: { keyboardMax: 255, consumerMax: 1023 } };
+const layerParam: ParameterValue = { name: "Layer", layerId: {} };
+const constants = (names: string[]): ParameterValue[] => names.map((name, i) => ({ name, constant: i }));
+
+const BEHAVIORS: BehaviorDetails[] = [
+  { id: 1, label: "kp", type: "behavior-key-press", displayName: "Key Press", metadata: [{ param1: [hid], param2: [] }] },
+  { id: 2, label: "trans", type: "behavior-transparent", displayName: "Transparent", metadata: [] },
+  { id: 3, label: "none", type: "behavior-none", displayName: "None", metadata: [] },
+  { id: 4, label: "mo", type: "behavior-momentary-layer", displayName: "Momentary Layer", metadata: [{ param1: [layerParam], param2: [] }] },
+  { id: 5, label: "tog", type: "behavior-toggle-layer", displayName: "Toggle Layer", metadata: [{ param1: [layerParam], param2: [] }] },
+  { id: 6, label: "hm_l", type: "behavior-hold-tap", displayName: "homerow_mods_left", metadata: [{ param1: [hid], param2: [hid] }] },
+  { id: 7, label: "hm_r", type: "behavior-hold-tap", displayName: "homerow_mods_right", metadata: [{ param1: [hid], param2: [hid] }] },
+  { id: 8, label: "hm_shift_l", type: "behavior-hold-tap", displayName: "hm_shift_l", metadata: [{ param1: [hid], param2: [hid] }] },
+  { id: 9, label: "hm_shift_r", type: "behavior-hold-tap", displayName: "hm_shift_r", metadata: [{ param1: [hid], param2: [hid] }] },
+  { id: 10, label: "hm_ctrl_l", type: "behavior-hold-tap", displayName: "hm_ctrl_l", metadata: [{ param1: [hid], param2: [hid] }] },
+  { id: 11, label: "uuml", type: "behavior-mod-morph", displayName: "UUML", metadata: [] },
+  { id: 12, label: "auml", type: "behavior-mod-morph", displayName: "AUML", metadata: [] },
+  { id: 13, label: "rgb_ug", type: "behavior-rgb-underglow", displayName: "Underglow",
+    metadata: [{ param1: constants(["Toggle On/Off", "Turn On", "Turn OFF", "Hue Up", "Hue Down", "Saturation Up", "Saturation Down", "Brightness Up", "Brightness Down", "Speed Up", "Speed Down", "Next Effect", "Previous Effect", "Battery"]), param2: [] }] },
+  { id: 14, label: "bootloader", type: "behavior-reset", displayName: "Bootloader", metadata: [] },
+  { id: 15, label: "ble_dfu", type: "behavior-reset", displayName: "Bluetooth DFU", metadata: [] },
+  { id: 16, label: "bat_text", type: "behavior-battery-text", displayName: "Battery Text", metadata: [] },
+  { id: 17, label: "bt", type: "behavior-bluetooth", displayName: "Bluetooth",
+    metadata: [{ param1: constants(["Clear All", "Next Profile", "Previous Profile", "Select Profile"]), param2: [] }] },
+  { id: 18, label: "mt", type: "behavior-hold-tap", displayName: "Mod-Tap", metadata: [{ param1: [hid], param2: [hid] }] },
+  { id: 19, label: "caps_word", type: "behavior-caps-word", displayName: "Caps Word", metadata: [] },
+];
+
+// ZMK key names used by config/eyelash_sofle.keymap -> HID usage (page 7 unless noted).
+const U: Record<string, number> = {
+  GRAVE: 0x35, BSPC: 0x2a, CAPS: 0x39, BSLH: 0x31, TAB: 0x2b, SEMI: 0x33, APOS: 0x34, ESC: 0x29, COMMA: 0x36,
+  DOT: 0x37, FSLH: 0x38, DEL: 0x4c, SPACE: 0x2c, ENTER: 0x28, MINUS: 0x2d, EQUAL: 0x2e, HOME: 0x4a, END: 0x4d,
+  UP: 0x52, DOWN: 0x51, LEFT: 0x50, RIGHT: 0x4f, PG_UP: 0x4b, LBKT: 0x2f, RBKT: 0x30,
+  LCTRL: 0xe0, LSHFT: 0xe1, LALT: 0xe2, LGUI: 0xe3, RCTRL: 0xe4, RSHFT: 0xe5, RALT: 0xe6, RGUI: 0xe7,
+  C_MUTE: (12 << 16) | 0xe2,
+  LPAR: (0x02 << 24) | 0x26, RPAR: (0x02 << 24) | 0x27, LBRC: (0x02 << 24) | 0x2f, RBRC: (0x02 << 24) | 0x30,
+  TILDE: (0x02 << 24) | 0x35, UNDER: (0x02 << 24) | 0x2d, PLUS: (0x02 << 24) | 0x2e, COLON: (0x02 << 24) | 0x33,
+};
+for (let i = 0; i < 26; i++) U[String.fromCharCode(65 + i)] = 4 + i;
+for (let i = 1; i <= 9; i++) U[`N${i}`] = 0x1d + i;
+U.N0 = 0x27;
+for (let i = 1; i <= 12; i++) U[`F${i}`] = 0x39 + i;
+for (let i = 1; i <= 9; i++) U[`KP${i}`] = 0x58 + i;
+U.KP0 = 0x62;
+
+const LABEL_ID = new Map(BEHAVIORS.map((b) => [b.label, b.id]));
+const RGB = ["RGB_TOG", "RGB_ON", "RGB_OFF", "RGB_HUI", "RGB_HUD", "RGB_SAI", "RGB_SAD", "RGB_BRI", "RGB_BRD", "RGB_SPI", "RGB_SPD", "RGB_EFF", "RGB_EFR", "RGB_BAT"];
+
+/** "kp A", "hm_l LGUI A", "mo 1", "trans" -> binding. */
+function bind(text: string) {
+  const [label, a, b] = text.split(" ");
+  const value = (p?: string) => (p === undefined ? 0 : /^\d+$/.test(p) ? Number(p) : RGB.includes(p) ? RGB.indexOf(p) : U[p] ?? 0);
+  return { behaviorId: LABEL_ID.get(label) ?? 3, param1: value(a), param2: value(b) };
+}
+
+const rows = (text: string) => text.trim().split(/\s*,\s*/).map(bind);
+
+const KEYMAP: Keymap = {
+  availableLayers: 3,
+  maxLayerNameLength: 20,
+  layers: [
+    { id: 0, name: "LAYER0", bindings: rows(`
+      kp GRAVE, kp N1, kp N2, kp N3, kp N4, kp N5, kp UP, kp N6, kp N7, kp N8, kp N9, kp N0, kp BSPC,
+      kp CAPS, kp Q, kp W, kp E, kp R, kp T, kp DOWN, kp Y, kp U, kp I, kp O, kp P, kp BSLH,
+      kp TAB, hm_l LGUI A, hm_l LALT S, hm_shift_l LSHFT D, hm_ctrl_l LCTRL F, kp G, kp LEFT, kp H, hm_r RCTRL J, hm_shift_r RSHFT K, hm_r LALT L, hm_r RGUI SEMI, kp APOS,
+      kp ESC, kp Z, kp X, kp C, kp V, kp B, kp RIGHT, kp N, kp M, kp COMMA, kp DOT, kp FSLH, kp DEL,
+      kp C_MUTE, kp RALT, kp HOME, kp END, kp SPACE, mo 1, kp ENTER, mo 2, kp SPACE, kp ENTER, kp MINUS, kp EQUAL`) },
+    { id: 1, name: "layer1", bindings: rows(`
+      kp F1, kp F2, kp F3, kp F4, kp F5, kp F6, kp F6, kp F7, kp F8, kp F9, kp F10, kp F11, kp F12,
+      trans, kp GRAVE, kp F6, kp F6, kp F6, kp F6, kp F6, kp PG_UP, kp KP7, kp KP8, kp KP9, kp F11, uuml,
+      trans, kp LGUI, kp LALT, kp LSHFT, kp LCTRL, kp F6, kp F6, kp LPAR, hm_r RCTRL KP4, hm_shift_r RSHFT KP5, hm_r RALT KP6, kp RGUI, auml,
+      trans, rgb_ug RGB_OFF, rgb_ug RGB_ON, rgb_ug RGB_BAT, trans, rgb_ug RGB_SPI, kp F6, kp RPAR, kp KP1, kp KP2, kp KP3, kp F12, kp DEL,
+      kp C_MUTE, trans, trans, trans, trans, trans, kp F6, kp LBKT, kp RBKT, kp LBRC, kp KP0, kp RBRC`) },
+    { id: 2, name: "", bindings: rows(`
+      kp TILDE, trans, trans, trans, trans, trans, kp F6, kp F6, kp F7, kp F8, kp F9, kp F10, trans,
+      trans, trans, trans, kp UP, trans, trans, kp F6, trans, trans, kp F11, kp F12, kp UNDER, kp PLUS,
+      trans, bat_text, kp LEFT, kp DOWN, kp RIGHT, trans, kp F6, trans, kp LCTRL, kp LSHFT, kp LALT, kp RGUI, kp RBKT,
+      trans, trans, trans, trans, trans, trans, kp F6, trans, trans, trans, trans, trans, trans,
+      bat_text, trans, trans, trans, trans, trans, kp F6, trans, trans, trans, trans, trans`) },
+    { id: 3, name: "gaming", bindings: rows(`
+      kp GRAVE, kp N1, kp N2, kp N3, kp N4, kp N5, kp UP, kp N6, kp N7, kp N8, kp N9, kp N0, kp BSPC,
+      kp TAB, kp Q, kp W, kp E, kp R, kp T, kp DOWN, kp Y, kp U, kp UP, kp O, kp P, kp BSLH,
+      kp LSHFT, kp A, kp S, kp D, kp F, kp G, kp LEFT, kp H, kp LEFT, kp DOWN, kp RIGHT, kp COLON, kp APOS,
+      kp ESC, kp Z, kp X, kp C, kp V, kp B, kp RIGHT, kp N, kp M, kp COMMA, kp DOT, kp FSLH, kp DEL,
+      kp C_MUTE, kp LCTRL, kp LGUI, kp LALT, kp SPACE, mo 1, kp ENTER, mo 2, kp SPACE, kp ENTER, kp MINUS, kp EQUAL`) },
+    { id: 4, name: "system", bindings: rows(`
+      bootloader, ble_dfu, trans, trans, trans, trans, trans, trans, trans, trans, trans, ble_dfu, bootloader,
+      trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans,
+      trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans,
+      trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans,
+      trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans`) },
+  ],
+};
+
+// A loop of live events: typing, a home-row Shift, both layer thumbs (System through the layer
+// rule), AltGr+A. [delay ms, notification]
+type Step = [number, Notification];
+const pos = (position: number, pressed: boolean): Step => [pressed ? 90 : 160, { live: { position: { position, pressed } } }];
+const kc = (keycode: number, pressed: boolean): Step => [0, { live: { keycode: { usagePage: 7, keycode, pressed, implicitModifiers: 0 } } }];
+const layers = (mask: number): Step => [0, { live: { activeLayers: mask } }];
+const tap = (p: number, code: number): Step[] => [pos(p, true), kc(code, true), pos(p, false), kc(code, false)];
+const SCRIPT: Step[] = [
+  ...tap(33, 0x0b), ...tap(15, 0x08), ...tap(36, 0x0f), ...tap(36, 0x0f), ...tap(23, 0x12), ...tap(60, 0x2c),
+  pos(29, true), [250, { live: {} }], kc(0xe1, true), ...tap(21, 0x18), kc(0xe1, false), pos(29, false),
+  pos(57, true), layers(0b11), ...tap(47, 0x59), ...tap(48, 0x5a), pos(59, true), layers(0b10111), [700, { live: {} }],
+  pos(59, false), pos(57, false), layers(0b1),
+  pos(53, true), kc(0xe6, true), ...tap(27, 0x04), kc(0xe6, false), pos(53, false), ...tap(60, 0x2c), [900, { live: {} }],
+];
 
 export function createMockHost(): Host {
   const handlers = new Map<string, ((data: unknown) => void)[]>();
+  const emit = (event: string, data: unknown) => handlers.get(event)?.forEach((h) => h(data));
   let connected = false;
+  let subscribed = false;
   let left = 73;
   const right = 100;
+  let step = 0;
 
   const info: DeviceInfo = {
     protocolVersion: 1,
     name: "Eyelash Sofle",
     serialNumber: "uzh00Z1MvSw=",
-    left: { zmkVersion: "0.3.0", commit: "4a3afc09e1d2" },
-    right: { zmkVersion: "", commit: "4a3afc09e1d2" },
+    left: { zmkVersion: "0.3.0", commit: "84f6add5bc6a" },
+    right: { zmkVersion: "", commit: "84f6add5bc6a" },
   };
 
   const status = (): DeviceStatus => ({
@@ -29,23 +170,45 @@ export function createMockHost(): Host {
 
   const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+  const play = () => {
+    if (!connected || !subscribed) return;
+    const [wait, n] = SCRIPT[step];
+    step = (step + 1) % SCRIPT.length;
+    if (n.live && Object.keys(n.live).length) emit("notification", n);
+    setTimeout(play, Math.max(wait, 40));
+  };
+
   return {
     isMock: true,
     async call<T>(method: string, params?: unknown): Promise<T> {
-      await delay(method === "connect" ? 700 : 60);
+      if (method === "keyboardLayout") return eurkey as KeyboardLayoutInfo as T;
+      await delay(method === "connect" ? 700 : 20);
       switch (method) {
         case "connect":
           connected = true;
           return { description: "USB (COM10) · mock data" } as T;
         case "disconnect":
           connected = false;
+          subscribed = false;
           return undefined as T;
         case "rpc": {
           if (!connected) throw new Error("Not connected.");
           const req = (params as { request: Request }).request;
-          left = Math.max(5, left - (Math.random() < 0.2 ? 1 : 0));
+          left = Math.max(5, left - (Math.random() < 0.05 ? 1 : 0));
           if (req.device?.getInfo) return { requestId: 0, device: { getInfo: info } } as T;
           if (req.device?.getStatus) return { requestId: 0, device: { getStatus: status() } } as T;
+          if (req.keymap?.getPhysicalLayouts)
+            return { requestId: 0, keymap: { getPhysicalLayouts: { activeLayoutIndex: 0, layouts: [{ name: "Default", keys: physicalKeys() }] } } } as T;
+          if (req.keymap?.getKeymap) return { requestId: 0, keymap: { getKeymap: KEYMAP } } as T;
+          if (req.behaviors?.listAllBehaviors) return { requestId: 0, behaviors: { listAllBehaviors: { behaviors: BEHAVIORS.map((b) => b.id) } } } as T;
+          if (req.behaviors?.getBehaviorDetails)
+            return { requestId: 0, behaviors: { getBehaviorDetails: BEHAVIORS.find((b) => b.id === req.behaviors!.getBehaviorDetails!.behaviorId) } } as T;
+          if (req.live) {
+            const was = subscribed;
+            subscribed = !!req.live.subscribe;
+            if (subscribed && !was) setTimeout(play, 800);
+            return { requestId: 0, live: { subscribe: { activeLayers: 1 } } } as T;
+          }
           throw new Error("The mock host does not know this request.");
         }
         default:

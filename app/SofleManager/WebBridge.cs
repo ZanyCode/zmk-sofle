@@ -13,8 +13,10 @@ namespace SofleManager;
 ///   web -> host  { id, method, params }
 ///   host -> web  { id, result } | { id, error } | { event, data }
 /// Methods: connect { preference: auto|usb|bluetooth } -> { description }; disconnect;
-/// rpc { request: zmk.studio.Request as protobuf JSON } -> zmk.studio.RequestResponse as JSON.
-/// Events: disconnected { reason }; notification (zmk.studio.Notification as JSON).
+/// rpc { request: zmk.studio.Request as protobuf JSON } -> zmk.studio.RequestResponse as JSON;
+/// keyboardLayout -> KeyboardLayoutInfo (characters of the active Windows layout by HID usage).
+/// Events: disconnected { reason }; notification (zmk.studio.Notification as JSON);
+/// keyboardLayoutChanged (KeyboardLayoutInfo).
 /// </summary>
 public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncDisposable
 {
@@ -43,6 +45,7 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
                 "connect" => await ConnectAsync(parameters),
                 "disconnect" => await DisconnectAsync(),
                 "rpc" => await RpcAsync(parameters),
+                "keyboardLayout" => KeyboardLayoutJson(WindowsKeyboardLayout.Current()),
                 _ => throw new RpcException($"Unknown method '{method}'."),
             };
             Post(writer =>
@@ -109,6 +112,26 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
         var request = JsonParser.Default.Parse<Zmk.Studio.Request>(parameters.GetProperty("request").GetRawText());
         var response = await client.CallAsync(request);
         return Formatter.Format(response);
+    }
+
+    private static readonly JsonSerializerOptions CamelCase = new(JsonSerializerDefaults.Web);
+
+    private IntPtr _layout;
+
+    private string KeyboardLayoutJson(IntPtr hkl)
+    {
+        _layout = hkl;
+        return JsonSerializer.Serialize(WindowsKeyboardLayout.Read(hkl), CamelCase);
+    }
+
+    /// <summary>Called regularly on the UI thread: tells the web UI when Windows switched layouts.</summary>
+    public void CheckKeyboardLayout()
+    {
+        var hkl = WindowsKeyboardLayout.Current();
+        if (_layout != IntPtr.Zero && hkl != IntPtr.Zero && hkl != _layout)
+        {
+            PostEvent("keyboardLayoutChanged", KeyboardLayoutJson(hkl));
+        }
     }
 
     private void PostEvent(string name, string dataJson) => Post(writer =>

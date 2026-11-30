@@ -1,7 +1,14 @@
 using SofleManager.Core;
 
-// sofle [info|status|selftest] [--usb|--ble]
+// sofle [info|status|keymap|live|selftest|chars] [--usb|--ble]
 var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "info";
+if (command == "chars")
+{
+    var chars = WindowsKeyboardLayout.Read(WindowsKeyboardLayout.Current());
+    if (args.Contains("--json")) Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(chars, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+    else PrintChars(chars);
+    return 0;
+}
 var preference = args.Contains("--usb") ? ConnectionPreference.Usb
     : args.Contains("--ble") ? ConnectionPreference.Bluetooth
     : ConnectionPreference.Auto;
@@ -19,10 +26,16 @@ try
         case "status":
             PrintStatus(await client.GetStatusAsync());
             break;
+        case "keymap":
+            await PrintKeymap(client);
+            break;
+        case "live":
+            await PrintLive(client);
+            break;
         case "selftest":
             return await SelfTest(client);
         default:
-            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status or selftest.");
+            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest or chars.");
             return 2;
     }
     return 0;
@@ -53,6 +66,73 @@ static void PrintStatus(Zmk.Device.Status status)
 }
 
 static string Show(string? value) => string.IsNullOrEmpty(value) ? "(unknown)" : value;
+
+static void PrintChars(KeyboardLayoutInfo layout)
+{
+    Console.WriteLine($"Windows layout: {layout.Name} ({layout.Id}), AltGr: {(layout.HasAltGr ? "yes" : "no")}");
+    foreach (var (usage, c) in layout.Keys.OrderBy(k => k.Key))
+    {
+        Console.WriteLine($"  0x{usage:x2}  {c.Base,-3} {c.Shift,-3} {c.AltGr,-3} {c.ShiftAltGr,-3}{(c.Dead != 0 ? $" dead:{c.Dead}" : "")}");
+    }
+}
+
+static async Task<Dictionary<int, Zmk.Behaviors.GetBehaviorDetailsResponse>> ReadBehaviors(RpcClient client)
+{
+    var ids = (await client.CallAsync(new Zmk.Studio.Request
+        { Behaviors = new Zmk.Behaviors.Request { ListAllBehaviors = true } })).Behaviors.ListAllBehaviors.Behaviors;
+    var result = new Dictionary<int, Zmk.Behaviors.GetBehaviorDetailsResponse>();
+    foreach (var id in ids)
+    {
+        var details = (await client.CallAsync(new Zmk.Studio.Request
+        {
+            Behaviors = new Zmk.Behaviors.Request { GetBehaviorDetails = new Zmk.Behaviors.GetBehaviorDetailsRequest { BehaviorId = id } },
+        })).Behaviors.GetBehaviorDetails;
+        result[(int)id] = details;
+    }
+    return result;
+}
+
+static async Task PrintKeymap(RpcClient client)
+{
+    var layouts = (await client.CallAsync(new Zmk.Studio.Request
+        { Keymap = new Zmk.Keymap.Request { GetPhysicalLayouts = true } })).Keymap.GetPhysicalLayouts;
+    var layout = layouts.Layouts[(int)layouts.ActiveLayoutIndex];
+    Console.WriteLine($"Physical layout: {layout.Name}, {layout.Keys.Count} keys");
+
+    var behaviors = await ReadBehaviors(client);
+    Console.WriteLine($"Behaviors ({behaviors.Count}):");
+    foreach (var b in behaviors.Values.OrderBy(b => b.Type).ThenBy(b => b.Label))
+    {
+        Console.WriteLine($"  {b.Id,3}  &{b.Label,-12} {b.Type,-28} {b.DisplayName}");
+    }
+
+    var keymap = (await client.CallAsync(new Zmk.Studio.Request { Keymap = new Zmk.Keymap.Request { GetKeymap = true } })).Keymap.GetKeymap;
+    foreach (var layer in keymap.Layers)
+    {
+        Console.WriteLine($"Layer id {layer.Id} \"{layer.Name}\":");
+        var cells = layer.Bindings.Select(b =>
+        {
+            string label = behaviors.TryGetValue(b.BehaviorId, out var d) && d.Label.Length > 0 ? d.Label : $"#{b.BehaviorId}";
+            return $"&{label} {b.Param1:x} {b.Param2:x}".TrimEnd(' ', '0').Trim();
+        }).ToList();
+        for (int i = 0; i < cells.Count; i += 13)
+        {
+            Console.WriteLine("  " + string.Join(" | ", cells.Skip(i).Take(13)));
+        }
+    }
+}
+
+static async Task PrintLive(RpcClient client)
+{
+    client.NotificationReceived += n =>
+    {
+        if (n.Live != null) Console.WriteLine($"{DateTime.Now:HH:mm:ss.fff}  {n.Live}");
+    };
+    var state = (await client.CallAsync(new Zmk.Studio.Request { Live = new Zmk.Live.Request { Subscribe = true } })).Live.Subscribe;
+    Console.WriteLine($"Active layers 0x{state.ActiveLayers:x}. Type on the keyboard; Enter here stops.");
+    await Task.Run(Console.ReadLine);
+    await client.CallAsync(new Zmk.Studio.Request { Live = new Zmk.Live.Request { Subscribe = false } });
+}
 
 // Runs every request once and checks the answers make sense.
 static async Task<int> SelfTest(RpcClient client)
@@ -100,6 +180,35 @@ static async Task<int> SelfTest(RpcClient client)
     {
         var response = await client.CallAsync(new Zmk.Studio.Request { Core = new Zmk.Core.Request { GetDeviceInfo = true } });
         return string.IsNullOrEmpty(response.Core?.GetDeviceInfo?.Name) ? "no name" : null;
+    });
+
+    await Check("keymap.get_physical_layouts (64 keys)", async () =>
+    {
+        var layouts = (await client.CallAsync(new Zmk.Studio.Request
+            { Keymap = new Zmk.Keymap.Request { GetPhysicalLayouts = true } })).Keymap.GetPhysicalLayouts;
+        int keys = layouts.Layouts[(int)layouts.ActiveLayoutIndex].Keys.Count;
+        return keys == 64 ? null : $"{keys} keys";
+    });
+    await Check("behaviors: every behavior has a type, hm_l is a hold-tap", async () =>
+    {
+        var behaviors = await ReadBehaviors(client);
+        var untyped = behaviors.Values.Where(b => b.Type.Length == 0).Select(b => b.DisplayName).ToList();
+        if (untyped.Count > 0) return "no type: " + string.Join(", ", untyped);
+        var hm = behaviors.Values.FirstOrDefault(b => b.Label == "hm_l");
+        return hm?.Type == "behavior-hold-tap" ? null : $"hm_l is {hm?.Type ?? "missing"}";
+    });
+    await Check("keymap.get_keymap (5 layers of 64 bindings)", async () =>
+    {
+        var keymap = (await client.CallAsync(new Zmk.Studio.Request { Keymap = new Zmk.Keymap.Request { GetKeymap = true } })).Keymap.GetKeymap;
+        if (keymap.Layers.Count < 5) return $"{keymap.Layers.Count} layers";
+        var wrong = keymap.Layers.FirstOrDefault(l => l.Bindings.Count != 64);
+        return wrong == null ? null : $"layer {wrong.Id} has {wrong.Bindings.Count} bindings";
+    });
+    await Check("live.subscribe on and off (base layer active)", async () =>
+    {
+        var on = (await client.CallAsync(new Zmk.Studio.Request { Live = new Zmk.Live.Request { Subscribe = true } })).Live.Subscribe;
+        await client.CallAsync(new Zmk.Studio.Request { Live = new Zmk.Live.Request { Subscribe = false } });
+        return (on.ActiveLayers & 1) == 1 ? null : $"active layers 0x{on.ActiveLayers:x}";
     });
 
     Console.WriteLine(failures == 0 ? "All checks passed." : $"{failures} check(s) failed.");

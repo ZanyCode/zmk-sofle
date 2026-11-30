@@ -1,38 +1,63 @@
-/* Design tokens; light and dark follow Windows' app theme. */
-:root {
-  color-scheme: light dark;
+/* Design tokens (see the "Sofle Manager — app design" canvas). Dark is the default; the light
+   set applies with class "light" on <html> (no switch for it yet). */
+:root.light {
+  color-scheme: light;
   --bg: #f4f5f9;
   --surface: #ffffff;
   --surface-2: #f7f8fb;
+  --surface-3: #e9ecf2;
   --border: rgb(15 23 42 / 0.08);
+  --border-strong: rgb(15 23 42 / 0.15);
   --text: #0f172a;
-  --muted: #64748b;
-  --accent: #5b6cff;
-  --accent-soft: rgb(91 108 255 / 0.12);
-  --ok: #16a34a;
-  --warn: #d97706;
+  --muted: #556074;
+  --faint: #5f6a7d;
+  --accent: #4f5ef0;
+  --accent-soft: rgb(79 94 240 / 0.11);
+  --accent-line: rgb(79 94 240 / 0.4);
+  --accent-text: #3442cf;
+  --on-accent: #ffffff;
+  --ok: #15803d;
+  --ok-soft: rgb(21 128 61 / 0.1);
+  --warn: #b45309;
+  --warn-soft: rgb(180 83 9 / 0.1);
   --bad: #dc2626;
+  --violet: #7444e0;
+  --key: #ffffff;
+  --key-hi: #eef0ff;
+  --key-border: rgb(15 23 42 / 0.13);
   --shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px rgb(15 23 42 / 0.06);
-  --radius: 14px;
-  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0c0f15;
-    --surface: #141922;
-    --surface-2: #1a202b;
-    --border: rgb(255 255 255 / 0.07);
-    --text: #e7e9ef;
-    --muted: #8b93a7;
-    --accent: #7d8bff;
-    --accent-soft: rgb(125 139 255 / 0.16);
-    --ok: #34d399;
-    --warn: #fbbf24;
-    --bad: #f87171;
-    --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px rgb(0 0 0 / 0.25);
-  }
+:root {
+  color-scheme: dark;
+  --radius: 18px;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  --bg: #0c0f15;
+  --surface: #141922;
+  --surface-2: #1a202b;
+  --surface-3: #222938;
+  --border: rgb(255 255 255 / 0.07);
+  --border-strong: rgb(255 255 255 / 0.13);
+  --text: #e7e9ef;
+  --muted: #8f97ab;
+  --faint: #7a8296;
+  --accent: #7d8bff;
+  --accent-soft: rgb(125 139 255 / 0.16);
+  --accent-line: rgb(125 139 255 / 0.4);
+  --accent-text: #aab3ff;
+  --on-accent: #0c0f15;
+  --ok: #34d399;
+  --ok-soft: rgb(52 211 153 / 0.14);
+  --warn: #fbbf24;
+  --warn-soft: rgb(251 191 36 / 0.12);
+  --bad: #f87171;
+  --violet: #c4a5ff;
+  --key: #1b2130;
+  --key-hi: #252d3f;
+  --key-border: rgb(255 255 255 / 0.08);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px rgb(0 0 0 / 0.22);
 }
 
 * {
@@ -40,7 +65,8 @@
 }
 
 html,
-body {
+body,
+#app {
   margin: 0;
   height: 100%;
 }
@@ -53,9 +79,92 @@ body {
   user-select: none;
 }
 
-button {
+button,
+input,
+select {
   font: inherit;
   color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: var(--accent-text);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Shared building blocks. */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 20px 22px;
+}
+
+.eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.btn {
+  height: 40px;
+  padding: 0 15px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-weight: 500;
+}
+.btn:hover {
+  background: var(--surface-3);
+}
+.btn.primary {
+  border: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 650;
+}
+.btn.primary:hover {
+  filter: brightness(1.08);
+}
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* A row of options where one is chosen. */
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.segmented button {
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.segmented button[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
 }
 
 .mono {

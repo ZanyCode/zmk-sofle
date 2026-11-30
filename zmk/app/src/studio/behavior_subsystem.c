@@ -161,6 +161,20 @@ static bool encode_behavior_name(pb_ostream_t *stream, const pb_field_t *field, 
     return pb_encode_string(stream, zbm->metadata.display_name, strlen(zbm->metadata.display_name));
 }
 
+static bool encode_string_arg(pb_ostream_t *stream, const pb_field_t *field, void *const *arg) {
+    const char *str = (const char *)*arg;
+
+    if (!str || !*str) {
+        return true;
+    }
+
+    if (!pb_encode_tag_for_field(stream, field)) {
+        return false;
+    }
+
+    return pb_encode_string(stream, str, strlen(str));
+}
+
 static struct encode_metadata_sets_state state = {};
 
 zmk_studio_Response get_behavior_details(const zmk_studio_Request *req) {
@@ -199,6 +213,10 @@ zmk_studio_Response get_behavior_details(const zmk_studio_Request *req) {
     resp.id = behavior_id;
     resp.display_name.funcs.encode = encode_behavior_name;
     resp.display_name.arg = zbm;
+    resp.label.funcs.encode = encode_string_arg;
+    resp.label.arg = (void *)zbm->metadata.labels[0];
+    resp.type.funcs.encode = encode_string_arg;
+    resp.type.arg = (void *)zbm->metadata.type;
 
     state.sets = desc.sets;
     state.sets_len = desc.sets_len;

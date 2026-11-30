@@ -354,7 +354,7 @@ static int zmk_rpc_init(void) {
 
 SYS_INIT(zmk_rpc_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
 
-static void queue_notification(const zmk_studio_Notification *n) {
+void zmk_rpc_queue_notification(const zmk_studio_Notification *n) {
     if (!get_selected_transport()) {
         return;
     }
@@ -366,7 +366,7 @@ static void queue_notification(const zmk_studio_Notification *n) {
 static int studio_rpc_listener_cb(const zmk_event_t *eh) {
     struct zmk_studio_rpc_notification *rpc_notify = as_zmk_studio_rpc_notification(eh);
     if (rpc_notify) {
-        queue_notification(&rpc_notify->notification);
+        zmk_rpc_queue_notification(&rpc_notify->notification);
         return ZMK_EV_EVENT_BUBBLE;
     }
 
@@ -374,7 +374,7 @@ static int studio_rpc_listener_cb(const zmk_event_t *eh) {
     STRUCT_SECTION_FOREACH(zmk_rpc_event_mapper, mapper) {
         int ret = mapper->func(eh, &n);
         if (ret >= 0) {
-            queue_notification(&n);
+            zmk_rpc_queue_notification(&n);
             break;
         }
     }

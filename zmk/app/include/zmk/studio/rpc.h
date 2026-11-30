@@ -232,6 +232,12 @@ bool zmk_rpc_rx_accept(enum zmk_transport transport);
  */
 void zmk_rpc_tx_discard(void);
 
+/**
+ * @brief Queues a notification for the RPC notification thread (dropped if no host has talked
+ *        to the keyboard yet or the queue is full). Does not block; any thread may call it.
+ */
+void zmk_rpc_queue_notification(const zmk_studio_Notification *n);
+
 #define ZMK_RPC_TRANSPORT(name, _transport, _rx_start, _rx_stop, _tx_user_data, _tx_notify)        \
     STRUCT_SECTION_ITERABLE(zmk_rpc_transport, name) = {                                           \
         .transport = _transport,                                                                   \

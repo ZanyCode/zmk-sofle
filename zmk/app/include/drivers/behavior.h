@@ -100,6 +100,11 @@ __subsystem struct behavior_driver_api {
 struct zmk_behavior_metadata {
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
     const char *display_name;
+    // Local addition for the management app: the devicetree node labels ("hm_l"), NULL
+    // terminated, and the type: the first compatible without vendor ("behavior-hold-tap"), so
+    // the app can name and draw a binding the way the .keymap file writes it.
+    const char *const *labels;
+    const char *type;
 #endif // IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
 };
 
@@ -121,9 +126,14 @@ struct zmk_behavior_local_id_map {
 
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
 
+#define ZMK_BEHAVIOR_METADATA_NODELABEL(label) STRINGIFY(label),
+
 #define ZMK_BEHAVIOR_METADATA_INITIALIZER(node_id)                                                 \
     {                                                                                              \
         .display_name = DT_PROP_OR(node_id, display_name, DEVICE_DT_NAME(node_id)),                \
+        .labels = (const char *const[]){                                                           \
+            DT_FOREACH_NODELABEL(node_id, ZMK_BEHAVIOR_METADATA_NODELABEL) NULL},                  \
+        .type = DT_NODE_MODEL_BY_IDX_OR(node_id, 0, ""),                                           \
     }
 
 #else

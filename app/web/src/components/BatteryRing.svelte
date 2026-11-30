@@ -2,7 +2,7 @@
   // Battery level as a ring; colour by level.
   let { percent, size = 112, dim = false }: { percent: number | null; size?: number; dim?: boolean } = $props();
 
-  const stroke = 9;
+  const stroke = $derived(size >= 100 ? 9 : 6);
   const r = $derived((size - stroke) / 2);
   const circumference = $derived(2 * Math.PI * r);
   const value = $derived(percent ?? 0);
@@ -11,7 +11,7 @@
 
 <div class="ring" style:width="{size}px" style:height="{size}px">
   <svg viewBox="0 0 {size} {size}" width={size} height={size} aria-hidden="true">
-    <circle cx={size / 2} cy={size / 2} {r} fill="none" stroke="var(--surface-2)" stroke-width={stroke} />
+    <circle cx={size / 2} cy={size / 2} {r} fill="none" stroke="var(--surface-3)" stroke-width={stroke} />
     <circle
       cx={size / 2}
       cy={size / 2}
@@ -29,9 +29,9 @@
     {#if percent === null}
       <span class="value muted">–</span>
     {:else}
-      <span class="value">{value}<small>%</small></span>
+      <span class="value" style:font-size="{Math.round(size / 4.4)}px">{value}<small>%</small></span>
     {/if}
-    <span class="caption">Battery</span>
+    {#if size >= 100}<span class="caption">Battery</span>{/if}
   </div>
 </div>
 

@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Web.WebView2.Core;
-using Microsoft.Win32;
 
 namespace SofleManager;
 
@@ -24,7 +23,14 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
-        bool dark = IsDarkTheme();
+        // Big enough for the overview and the keyboard without scrollbars, but never larger
+        // than the screen's free area (in device-independent pixels, so scaling is included).
+        var work = SystemParameters.WorkArea;
+        Width = Math.Min(1440, work.Width - 32);
+        Height = Math.Min(1000, work.Height - 16);
+
+        // Dark is the app's default look (a light variant exists in app.css, without a switch yet).
+        const bool dark = true;
         var background = dark ? Color.FromRgb(0x0c, 0x0f, 0x15) : Color.FromRgb(0xf4, 0xf5, 0xf9);
         Background = new SolidColorBrush(background);
         WebView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(background.R, background.G, background.B);
@@ -32,6 +38,11 @@ public partial class MainWindow : Window
 
         _bridge = new WebBridge(WebView, Dispatcher);
         Loaded += async (_, _) => await InitializeWebViewAsync();
+
+        // Windows switches keyboard layouts per window in front; follow it so legends stay right.
+        var layoutTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        layoutTimer.Tick += (_, _) => { if (IsActive) _bridge.CheckKeyboardLayout(); };
+        layoutTimer.Start();
         Closed += async (_, _) => await _bridge.DisposeAsync();
     }
 
@@ -60,12 +71,6 @@ public partial class MainWindow : Window
                 CoreWebView2HostResourceAccessKind.Deny);
             core.Navigate($"https://{VirtualHost}/index.html");
         }
-    }
-
-    private static bool IsDarkTheme()
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-        return key?.GetValue("AppsUseLightTheme") is int light && light == 0;
     }
 
     [DllImport("dwmapi.dll")]

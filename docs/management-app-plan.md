@@ -1,6 +1,6 @@
 # Management app: plan
 
-Status: approved 2026-11-30; Phase 0 done, Phase 1 next. **Progress and next steps: see "Progress" at
+Status: approved 2026-11-30; Phases 0 and 1 done, Phase 2 next. **Progress and next steps: see "Progress" at
 the end; update it whenever a step is done.**
 
 ## Goal
@@ -119,8 +119,8 @@ processors.
 
 - The `*upper` umlaut macros likely never type: `&macro_release` stays in effect for every step
   after it (a `&macro_tap` is missing after `&kp RIGHT_SHIFT`).
-- `KEYS_R` lacks the right-half arrow column (6, 19, 32, 45) and contains 26 (Tab, left half)
-  and 64-70 (not keys).
+- `KEYS_R` contains 26 (Tab, left half) and 64-70 (not keys). (6, 19, 32, 45, 52, 58 are the
+  layout's middle 5-way switch and knob, which this keyboard does not have.)
 - `&ouml` and `&eszett` are defined but not bound; the `&msc`/`&mmv` overrides do nothing
   (pointing is off).
 - CLAUDE.md says the host has no Python; PlatformIO's Python is on PATH (the build still uses
@@ -130,7 +130,7 @@ processors.
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
 
-### Phase 1: live viewer (next)
+### Phase 1: live viewer (done 2026-11-30)
 
 Done first (2026-11-30): the UI moved from WPF to a web app (user preference: modern styling).
 
@@ -152,9 +152,44 @@ Done first (2026-11-30): the UI moved from WPF to a web app (user preference: mo
 - Verified on the keyboard: the window connects over USB and over Bluetooth and shows both
   halves (battery, commit) and the keyboard card.
 
-Next: the rest of Phase 1 (see the Phases table). Start by reading
-`zmk/app/src/studio/keymap_subsystem.c` (physical layout and keymap encoding) and
-`behavior_subsystem.c`.
+Then (2026-11-30) the viewer itself, built to the design canvas "Sofle Manager — app design"
+(claude.ai artifact BynJNiiycNNCMSLe46zgEN: all screens incl. the editing ones, the target look
+for Phases 2–5):
+
+- Firmware: `zmk_behavior_metadata` gained `labels` (devicetree node labels, NULL terminated)
+  and `type` (first compatible without vendor, via `DT_NODE_MODEL_BY_IDX_OR`; `compatible` is
+  not a generated property). `GetBehaviorDetailsResponse` has `label` and `type`. New `live`
+  subsystem (`live.proto`, `src/studio/live_subsystem.c`): `subscribe` true/false returns the
+  active layer mask (default layer bit OR'ed in: ZMK keeps it out of the layer state);
+  notifications `position` (hooked via `zmk_studio_live_position()` in `physical_layouts.c` and
+  `split/central.c`, before hold-taps/combos capture events), `active_layers` (bitmask of layer
+  ids), `keycode` (what hold-taps resolved to), `battery` (left/right). Subscription lasts until
+  unsubscribe or restart (not cleared on disconnect yet). `zmk_rpc_queue_notification()` is
+  public. Studio locking is off in `build.yaml`, so the keymap reads need no unlock.
+- App: `SofleManager.Core/WindowsKeyboardLayout.cs` reads the characters of the layout of the
+  window in front (HID usage -> scan code -> `MapVirtualKeyEx` -> `ToUnicodeEx` with flag 4, per
+  level: base, Shift, AltGr, Shift+AltGr, dead keys); the bridge has `keyboardLayout` and a
+  `keyboardLayoutChanged` event (checked every second while the window is active). CLI:
+  `sofle keymap`, `sofle live`, `sofle chars [--json]`; `selftest` covers the new requests.
+- Web: sidebar shell (`components/Sidebar.svelte`), `pages/Overview.svelte` (live keyboard,
+  modifiers, layers, typed text, halves, output), `pages/Keymap.svelte` (layer tabs, keys
+  selectable by click or by pressing them, read-only inspector with the levels a key types),
+  `pages/Catalogue.svelte` (behaviors, macros, where used), `pages/Upcoming.svelte` (combos,
+  device). Legends in `lib/legends.ts` (binding + behavior type + Windows characters);
+  `lib/board.ts` lists the layout positions this keyboard does not have (the middle 5-way
+  switch 6/19/32/45/58 and knob 52), which are not drawn. `lib/mock.ts` mirrors the real
+  keymap and live events; `lib/eurkey.json` is the real EurKEY table (`sofle chars --json`).
+- Verified on the keyboard (USB): selftest passes; the window shows all 64 keys with EurKEY
+  legends; pressing keys lights them up, home-row holds show their modifier, the left thumb
+  shows Layer 1, both thumbs show System. Not yet checked: AltGr typing in the "Typed" line,
+  Bluetooth with live events, switching the Windows layout while the app runs.
+- Look: dark by default (light tokens exist under `:root.light`, no switch yet); the window
+  opens at 1440x1000 (capped to the work area), which fits the overview and keymap pages.
+- Not reported by the keyboard yet, so not shown: combos,
+  conditional layers, hold-tap/macro configs (Phases 3–5 add them).
+
+Next: Phase 2 (keymap editing), following the design canvas's Keymap screen. The Bluetooth
+DFU of the left half stalled once at "Erasing" (no answer to START within 60 s); USB worked.
 
 ### Phase 0: groundwork (done 2026-11-30)
 

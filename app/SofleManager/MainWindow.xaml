@@ -2,7 +2,8 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
-        Title="Sofle Manager" Width="1100" Height="720" MinWidth="720" MinHeight="480">
+        Title="Sofle Manager" Width="1440" Height="1000" MinWidth="720" MinHeight="480"
+        WindowStartupLocation="CenterScreen">
     <!-- The whole UI is the web app in app/web; see MainWindow.xaml.cs and WebBridge.cs. -->
     <wv2:WebView2 x:Name="WebView" />
 </Window>
