@@ -95,7 +95,11 @@ function Send-Package([string]$Label, [string]$File, [string]$Which = "") {
         throw "$Label was not updated: wrong half. A half in update mode stays there: power it off and on to leave."
     }
     if ($LASTEXITCODE -ne 0) {
-        throw "$Label was not updated. A half in update mode stays there: run this again, or power it off and on to leave."
+        throw ("$Label was not updated. A half in update mode stays there. If the upload had not started, " +
+               "run this again. If it stopped partway (or the bootloader reports 'invalid state'), the " +
+               "bootloader must restart first: switch the half off and on with no USB cable in, put it " +
+               "into update mode again if it starts normally, then run this again. Still failing: update " +
+               "it over USB (.\scripts\flash.ps1).")
     }
     Write-Host "Done: $Label restarted with the new firmware." -ForegroundColor Green
 }

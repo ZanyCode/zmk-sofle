@@ -1,6 +1,7 @@
 # Management app: plan
 
-Status: approved 2026-11-30; Phase 0 in progress.
+Status: approved 2026-11-30; Phase 0 done, Phase 1 next. **Progress and next steps: see "Progress" at
+the end; update it whenever a step is done.**
 
 ## Goal
 
@@ -25,7 +26,7 @@ Firmware updates keep going through `scripts/flash-ble.ps1`; the app can call it
 | Topic | Decision | Why |
 |---|---|---|
 | Protocol | Our own, not ZMK Studio compatible. Keep the Studio framing (0xAB/0xAC/0xAD) and the USB serial + BLE GATT transports, replace the messages. | We control both ends; Studio's messages lack events, battery, version and behavior configs. |
-| Encoding | Protobuf: our `.proto` files in `proto/` of this repo, nanopb in the firmware (already in the build), Google.Protobuf in the app. Drop the `zmk-studio-messages` west module. | One schema for both sides, evolvable; nanopb is already wired into the build. |
+| Encoding | Protobuf: our `.proto` files in `zmk/app/proto/zmk/`, nanopb in the firmware (already in the build), Google.Protobuf in the app. Drop the `zmk-studio-messages` west module. | One schema for both sides, evolvable; nanopb is already wired into the build. |
 | App | .NET 10 (LTS, installed), WPF, `app/SofleManager/` in this repo. WinRT Bluetooth via the `net10.0-windows10.0.22621.0` target, USB serial via System.IO.Ports. | Everything needed is on this PC except three NuGet packages (Google.Protobuf, Grpc.Tools for codegen, System.IO.Ports): approving this plan approves those downloads. |
 | Characters | `MapVirtualKeyEx` + `ToUnicodeEx` with the foreground keyboard layout (`GetKeyboardLayout`), per HID usage and modifier level; refresh on layout change. | Exact for any layout, including EurKEY AltGr. |
 | Source of truth | The keyboard. A firmware update keeps the saved settings (as with Studio today); the app shows "differs from firmware defaults" and offers **Export to .keymap** and **Reset to firmware defaults**. | Live editing means the device holds the current state. |
@@ -83,7 +84,7 @@ Each phase ends with a flashed, working keyboard and a usable app; estimates are
 
 | # | Phase | Delivers | Estimate |
 |---|---|---|---|
-| 0 | Groundwork | Own proto in `proto/`, `zmk-studio-messages` removed, RPC core fixes, `device` subsystem, version on both halves (build.sh passes the git hash), app skeleton connecting over USB and Bluetooth, info + battery page. | 1–1.5 d |
+| 0 | Groundwork | Own proto in `zmk/app/proto/`, `zmk-studio-messages` removed, RPC core fixes, `device` subsystem, version on both halves (build.sh passes the git hash), app skeleton connecting over USB and Bluetooth, info + battery page. | 1–1.5 d |
 | 1 | Live viewer | Physical layout and keymap read, behavior catalogue with node labels, characters via the Windows layout, `live` events: pressed keys, active layers, hold-tap results, battery updates. | 1.5–2 d |
 | 2 | Keymap editing | Binding editor (keycode picker by character), encoder bindings, layer names/order/add/remove, save/discard/reset, Export to .keymap. | 1.5–2 d |
 | 3 | Behavior engine | Binding `instance` field, instance tables, devicetree defaults; create/edit/delete hold-taps (all properties), mod-morphs, macros (steps, wait/tap times), tap-dance, sticky key, caps word, key repeat. | 4–5 d |
@@ -124,3 +125,52 @@ processors.
   (pointing is off).
 - CLAUDE.md says the host has no Python; PlatformIO's Python is on PATH (the build still uses
   the container).
+
+## Progress
+
+Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
+
+### Phase 1: live viewer (next)
+
+Not started. Scope: see the Phases table. Start by reading `zmk/app/src/studio/keymap_subsystem.c`
+(physical layout and keymap encoding) and `behavior_subsystem.c`.
+
+### Phase 0: groundwork (done 2026-11-30)
+
+Verified on the keyboard: `sofle selftest` passes over USB and over Bluetooth (also Bluetooth
+while USB is plugged in); both halves' commits and batteries show in the CLI and the WPF window
+(connected over USB).
+
+- **Protocol** moved into the repo: `zmk/app/proto/zmk/*.proto` (copy of zmk-studio-messages,
+  MIT licence in `zmk/app/proto/LICENSE`); the `zmk-studio-messages` west project is gone
+  (`zmk/app/west.yml`). Headers are generated as `<proto/zmk/*.pb.h>` (`zmk/app/CMakeLists.txt`).
+- **`device` subsystem** (`device.proto`, `zmk/app/src/studio/device_subsystem.c`, oneof tag 6):
+  `get_info` (protocol version 1, name, serial, ZMK version, commit of each half) and `get_status`
+  (battery and connection of each half, output, BLE profile, USB power).
+- **Firmware commit**: `scripts/build.sh` passes `-DZMK_FIRMWARE_COMMIT=<12-char hash>[-dirty]`;
+  only `zmk/app/src/firmware_version.c` sees it. The right half serves it on a new read-only split
+  characteristic (`ZMK_SPLIT_BT_FIRMWARE_COMMIT_UUID`, ...0100, last in `split/bluetooth/service.c`);
+  the left half reads it once per connection (`split/bluetooth/central.c`).
+- **RPC core** (`zmk/app/src/studio/rpc.c`, transports): replies go to the transport the request
+  came from (USB and Bluetooth both always listen); TX waits with a 1 s stall timeout instead of
+  spinning; notifications are queued and sent from their own thread; USB output is dropped while
+  DTR is low; a full USB FIFO no longer makes the TX interrupt spin; Bluetooth writes that do not
+  fit the 512-byte RX buffer get ATT error 0x11 (the app retries); indications use the ATT MTU
+  (up to 64 bytes). The keymap event mapper no longer swallows every event.
+- **App** in `app/` (`SofleManager.slnx`, .NET 10): `SofleManager.Core` (framing, USB serial and
+  Bluetooth transports, RPC client, C# messages generated from the same .proto files),
+  `SofleManager.Cli` (`sofle info|status|selftest [--usb|--ble]`), `SofleManager` (WPF window:
+  connection bar, both halves' battery and firmware, output, power).
+
+Notes:
+
+- A Bluetooth update of the right half failed once at 20 % ("operation failed", code 6) with
+  244-byte packets, 8 per receipt; afterwards its bootloader refused every new start ("invalid
+  state") even after a power switch cycle, and the half was updated over USB. Cause unknown
+  (possibly flash writes falling behind). If it recurs, try `-PacketsPerReceipt 4`.
+- The keyboard shows up as two COM ports (COM10 answers, COM11 does not; probably an old
+  USB interface number left in the registry). The connector tries each and takes the one
+  that answers.
+- Not tested yet: what the window does when the keyboard goes away (unplug, out of range).
+- WPF: `ProgressBar.Value` binds two-way by default; bindings to read-only view-model
+  properties need `Mode=OneWay` (crashed at start otherwise).

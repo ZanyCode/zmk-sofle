@@ -4,6 +4,12 @@ ZMK firmware for an Eyelash Sofle split keyboard (nRF52840, nice!nano-compatible
 vendored in `zmk/` (git subtree with local changes), the board in `boards/eyelash/`, keymap and
 config in `config/`. See README.md for the build/flash commands.
 
+## Ongoing work: management app
+
+A Windows app (`app/`) that shows and edits the keyboard's whole configuration live, over our
+own RPC protocol (`zmk/app/proto/`). Plan, decisions and **current progress** are in
+`docs/management-app-plan.md`: read its Progress section first and keep it up to date.
+
 ## Build
 
 `.\scripts\build.ps1` (Docker, `zmkfirmware/zmk-build-arm:4.1-branch`) builds every `build.yaml`

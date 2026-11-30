@@ -60,6 +60,9 @@ struct peripheral_slot {
     uint16_t update_hid_indicators;
 #endif // IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
     uint16_t selected_physical_layout_handle;
+    uint16_t firmware_commit_handle;
+    struct bt_gatt_read_params firmware_commit_read_params;
+    char firmware_commit[25];
     uint8_t position_state[POSITION_STATE_DATA_LEN];
     uint8_t changed_positions[POSITION_STATE_DATA_LEN];
 };
@@ -216,11 +219,47 @@ int release_peripheral_slot(int index) {
     slot->subscribe_params.value_handle = 0;
     slot->run_behavior_handle = 0;
     slot->selected_physical_layout_handle = 0;
+    slot->firmware_commit_handle = 0;
+    slot->firmware_commit[0] = '\0';
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
     slot->update_hid_indicators = 0;
 #endif // IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
 
     return 0;
+}
+
+bool zmk_split_central_is_peripheral_connected(uint8_t source) {
+    return source < ZMK_SPLIT_BLE_PERIPHERAL_COUNT &&
+           peripherals[source].state == PERIPHERAL_SLOT_STATE_CONNECTED;
+}
+
+int zmk_split_central_get_peripheral_firmware_commit(uint8_t source, char *buf, size_t len) {
+    if (source >= ZMK_SPLIT_BLE_PERIPHERAL_COUNT || len == 0) {
+        return -EINVAL;
+    }
+
+    strncpy(buf, peripherals[source].firmware_commit, len - 1);
+    buf[len - 1] = '\0';
+    return strlen(buf);
+}
+
+static uint8_t split_central_firmware_commit_read_func(struct bt_conn *conn, uint8_t err,
+                                                       struct bt_gatt_read_params *params,
+                                                       const void *data, uint16_t length) {
+    struct peripheral_slot *slot = peripheral_slot_for_conn(conn);
+    if (err > 0 || !slot || !data) {
+        if (err > 0) {
+            LOG_WRN("Reading the peripheral firmware commit failed (%u)", err);
+        }
+        return BT_GATT_ITER_STOP;
+    }
+
+    size_t n = MIN(length, sizeof(slot->firmware_commit) - 1);
+    memcpy(slot->firmware_commit, data, n);
+    slot->firmware_commit[n] = '\0';
+    LOG_DBG("Peripheral firmware commit: %s", slot->firmware_commit);
+
+    return BT_GATT_ITER_STOP;
 }
 
 int reserve_peripheral_slot(const bt_addr_le_t *addr) {
@@ -614,6 +653,15 @@ static uint8_t split_central_chrc_discovery_func(struct bt_conn *conn,
             LOG_DBG("Found select physical layout handle");
             slot->selected_physical_layout_handle = bt_gatt_attr_value_handle(attr);
             k_work_submit(&update_peripherals_selected_layouts_work);
+        } else if (!bt_uuid_cmp(((struct bt_gatt_chrc *)attr->user_data)->uuid,
+                                BT_UUID_DECLARE_128(ZMK_SPLIT_BT_FIRMWARE_COMMIT_UUID))) {
+            LOG_DBG("Found firmware commit handle");
+            slot->firmware_commit_handle = bt_gatt_attr_value_handle(attr);
+            slot->firmware_commit_read_params.func = split_central_firmware_commit_read_func;
+            slot->firmware_commit_read_params.handle_count = 1;
+            slot->firmware_commit_read_params.single.handle = slot->firmware_commit_handle;
+            slot->firmware_commit_read_params.single.offset = 0;
+            bt_gatt_read(conn, &slot->firmware_commit_read_params);
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
         } else if (!bt_uuid_cmp(((struct bt_gatt_chrc *)attr->user_data)->uuid,
                                 BT_UUID_DECLARE_128(ZMK_SPLIT_BT_UPDATE_HID_INDICATORS_UUID))) {
@@ -685,8 +733,10 @@ static uint8_t split_central_chrc_discovery_func(struct bt_conn *conn,
         break;
     }
 
+    // An older peripheral without the firmware commit characteristic just makes discovery run to
+    // the end of the database.
     bool subscribed = slot->run_behavior_handle && slot->subscribe_params.value_handle &&
-                      slot->selected_physical_layout_handle;
+                      slot->selected_physical_layout_handle && slot->firmware_commit_handle;
 
 #if ZMK_KEYMAP_HAS_SENSORS
     subscribed = subscribed && slot->sensor_subscribe_params.value_handle;

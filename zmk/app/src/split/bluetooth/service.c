@@ -25,6 +25,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/split/transport/peripheral.h>
 #include <zmk/split/bluetooth/uuid.h>
 #include <zmk/split/bluetooth/service.h>
+#include <zmk/firmware_version.h>
 
 #include "peripheral.h"
 
@@ -102,6 +103,12 @@ static ssize_t split_svc_update_indicators(struct bt_conn *conn, const struct bt
 }
 
 #endif // IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
+
+static ssize_t split_svc_firmware_commit(struct bt_conn *conn, const struct bt_gatt_attr *attrs,
+                                         void *buf, uint16_t len, uint16_t offset) {
+    const char *commit = zmk_firmware_commit();
+    return bt_gatt_attr_read(conn, attrs, buf, len, offset, commit, strlen(commit));
+}
 
 static uint8_t selected_phys_layout = 0;
 
@@ -205,7 +212,11 @@ BT_GATT_SERVICE_DEFINE(
                            BT_GATT_CHRC_WRITE | BT_GATT_CHRC_READ,
                            BT_GATT_PERM_WRITE_ENCRYPT | BT_GATT_PERM_READ_ENCRYPT,
                            split_svc_get_selected_phys_layout, split_svc_select_phys_layout,
-                           NULL), );
+                           NULL),
+    // Last, so the attribute indexes used for notifications above stay the same.
+    BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(ZMK_SPLIT_BT_FIRMWARE_COMMIT_UUID),
+                           BT_GATT_CHRC_READ, BT_GATT_PERM_READ_ENCRYPT, split_svc_firmware_commit,
+                           NULL, NULL), );
 
 K_THREAD_STACK_DEFINE(service_q_stack, CONFIG_ZMK_SPLIT_BLE_PERIPHERAL_STACK_SIZE);
 

@@ -4,6 +4,17 @@
  * SPDX-License-Identifier: MIT
  */
 
+// RPC core: decodes requests from the RX ring buffer, dispatches them to the subsystems and
+// encodes responses and notifications into the TX ring buffer, which the transport drains.
+//
+// Local changes from upstream (management app, see docs/management-app-plan.md):
+// - Replies go to the transport the request came from (USB serial or Bluetooth), not to the
+//   transport of the selected output endpoint, and all transports listen all the time.
+// - Writing into a full TX buffer waits (sleeping) for the transport with a timeout instead of
+//   spinning, and a failed message is dropped cleanly (mutex released, buffer emptied).
+// - Notifications are sent from their own thread: events are raised on the system work queue,
+//   which also drains the Bluetooth transport, so sending from there could deadlock.
+
 #include "msg_framing.h"
 
 #include <pb_encode.h>
@@ -11,18 +22,21 @@
 
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
+#include <zephyr/spinlock.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/debug/thread_analyzer.h>
 #include <zephyr/logging/log.h>
 
 LOG_MODULE_REGISTER(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 
-#include <zmk/endpoints.h>
 #include <zmk/event_manager.h>
-#include <zmk/events/endpoint_changed.h>
 #include <zmk/studio/core.h>
 #include <zmk/studio/rpc.h>
 
 ZMK_EVENT_IMPL(zmk_studio_rpc_notification);
+
+// How long a message may wait for room in the TX buffer before it is dropped (host gone).
+#define TX_STALL_TIMEOUT_MS 1000
 
 static struct zmk_rpc_subsystem *find_subsystem_for_choice(uint8_t choice) {
     STRUCT_SECTION_FOREACH(zmk_rpc_subsystem, sub) {
@@ -58,12 +72,14 @@ zmk_studio_Response zmk_rpc_subsystem_delegate_to_subs(const struct zmk_rpc_subs
 static zmk_studio_Response handle_request(const zmk_studio_Request *req) {
     zmk_studio_core_reschedule_lock_timeout();
     struct zmk_rpc_subsystem *sub = find_subsystem_for_choice(req->which_subsystem);
-    if (!sub) {
+    zmk_studio_Response resp;
+    if (sub) {
+        resp = sub->func(sub, req);
+    } else {
         LOG_WRN("No subsystem found for choice %d", req->which_subsystem);
-        return ZMK_RPC_RESPONSE(meta, simple_error, zmk_meta_ErrorConditions_RPC_NOT_FOUND);
+        resp = ZMK_RPC_RESPONSE(meta, simple_error, zmk_meta_ErrorConditions_RPC_NOT_FOUND);
     }
 
-    zmk_studio_Response resp = sub->func(sub, req);
     resp.type.request_response.request_id = req->request_id;
 
     return resp;
@@ -75,12 +91,54 @@ static K_SEM_DEFINE(rpc_rx_sem, 0, 1);
 
 static enum studio_framing_state rpc_framing_state;
 
+// Serialises whole messages into the TX buffer.
 static K_MUTEX_DEFINE(rpc_transport_mutex);
+
+// Guards selected_transport; taken from transport ISRs too.
+static struct k_spinlock transport_lock;
 static struct zmk_rpc_transport *selected_transport;
+// Set while a message is being written, so no other transport takes over mid-message.
+static atomic_t tx_busy;
 
 struct ring_buf *zmk_rpc_get_rx_buf(void) { return &rpc_rx_buf; }
 
 void zmk_rpc_rx_notify(void) { k_sem_give(&rpc_rx_sem); }
+
+static struct zmk_rpc_transport *find_transport(enum zmk_transport transport) {
+    STRUCT_SECTION_FOREACH(zmk_rpc_transport, t) {
+        if (t->transport == transport) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+bool zmk_rpc_rx_accept(enum zmk_transport transport) {
+    k_spinlock_key_t key = k_spin_lock(&transport_lock);
+    bool accept = true;
+
+    if (!selected_transport || selected_transport->transport != transport) {
+        bool idle = ring_buf_is_empty(&rpc_rx_buf) &&
+                    rpc_framing_state == FRAMING_STATE_IDLE && !atomic_get(&tx_busy);
+        struct zmk_rpc_transport *t = idle ? find_transport(transport) : NULL;
+        if (t) {
+            LOG_DBG("RPC transport is now %d", transport);
+            selected_transport = t;
+        } else {
+            accept = false;
+        }
+    }
+
+    k_spin_unlock(&transport_lock, key);
+    return accept;
+}
+
+static struct zmk_rpc_transport *get_selected_transport(void) {
+    k_spinlock_key_t key = k_spin_lock(&transport_lock);
+    struct zmk_rpc_transport *t = selected_transport;
+    k_spin_unlock(&transport_lock, key);
+    return t;
+}
 
 static bool rpc_read_cb(pb_istream_t *stream, uint8_t *buf, size_t count) {
     uint32_t write_offset = 0;
@@ -119,97 +177,94 @@ RING_BUF_DECLARE(rpc_tx_buf, CONFIG_ZMK_STUDIO_RPC_TX_BUF_SIZE);
 
 struct ring_buf *zmk_rpc_get_tx_buf(void) { return &rpc_tx_buf; }
 
-static bool rpc_tx_buffer_write(pb_ostream_t *stream, const uint8_t *buf, size_t count) {
-    void *user_data = stream->state;
-    size_t written = 0;
+void zmk_rpc_tx_discard(void) {
+    // The transports drain the buffer from ISRs and the system work queue.
+    unsigned int key = irq_lock();
+    ring_buf_reset(&rpc_tx_buf);
+    irq_unlock(key);
+}
 
-    bool escape_byte_already_written = false;
-    do {
-        uint32_t write_idx = 0;
+struct tx_state {
+    struct zmk_rpc_transport *transport;
+    void *user_data;
+};
 
-        uint8_t *write_buf;
-        uint32_t claim_len = ring_buf_put_claim(&rpc_tx_buf, &write_buf, count - written);
+// Puts bytes into the TX buffer, waiting for the transport to make room.
+static bool tx_put(struct tx_state *state, const uint8_t *data, size_t len, bool escape) {
+    int64_t stall_start = 0;
+    size_t done = 0;
 
-        if (claim_len == 0) {
+    while (done < len) {
+        uint8_t b = data[done];
+        bool needs_escape =
+            escape && (b == FRAMING_SOF || b == FRAMING_ESC || b == FRAMING_EOF);
+        uint8_t pair[2] = {FRAMING_ESC, b};
+        uint32_t need = needs_escape ? 2 : 1;
+
+        if (ring_buf_space_get(&rpc_tx_buf) < need) {
+            // Full: let the transport send, then retry.
+            state->transport->tx_notify(&rpc_tx_buf, 0, true, state->user_data);
+            if (stall_start == 0) {
+                stall_start = k_uptime_get();
+            } else if (k_uptime_get() - stall_start > TX_STALL_TIMEOUT_MS) {
+                LOG_WRN("RPC transport stalled, dropping the message");
+                return false;
+            }
+            k_sleep(K_MSEC(1));
             continue;
         }
 
-        int escapes_written = 0;
-        for (int i = 0; i < claim_len && write_idx < claim_len; i++) {
-            uint8_t b = buf[written + i];
-            switch (b) {
-            case FRAMING_EOF:
-            case FRAMING_ESC:
-            case FRAMING_SOF:
-                // Care to be taken. We may need to write the escape byte,
-                // but that's the last available spot for this claim, so we track
-                // if the escape has already been written in the previous iteration
-                // of our loop.
-                if (!escape_byte_already_written) {
-                    escapes_written++;
-                    write_buf[write_idx++] = FRAMING_ESC;
-                    escape_byte_already_written = true;
-                    if (write_idx >= claim_len) {
-                        LOG_WRN("Skipping on, no room to write escape and real byte");
-                        continue;
-                    }
-                }
-            default:
-                write_buf[write_idx++] = b;
-                escape_byte_already_written = false;
-                break;
-            }
-        }
-
-        ring_buf_put_finish(&rpc_tx_buf, write_idx);
-
-        written += (write_idx - escapes_written);
-
-        selected_transport->tx_notify(&rpc_tx_buf, write_idx, false, user_data);
-    } while (written < count);
+        stall_start = 0;
+        ring_buf_put(&rpc_tx_buf, needs_escape ? pair : &pair[1], need);
+        state->transport->tx_notify(&rpc_tx_buf, need, false, state->user_data);
+        done++;
+    }
 
     return true;
 }
 
-static pb_ostream_t pb_ostream_for_tx_buf(void *user_data) {
-    pb_ostream_t stream = {&rpc_tx_buffer_write, (void *)user_data, SIZE_MAX, 0};
-    return stream;
+static bool rpc_tx_buffer_write(pb_ostream_t *stream, const uint8_t *buf, size_t count) {
+    return tx_put((struct tx_state *)stream->state, buf, count, true);
 }
 
 static int send_response(const zmk_studio_Response *resp) {
-    k_mutex_lock(&rpc_transport_mutex, K_FOREVER);
+    int ret = 0;
 
-    if (!selected_transport) {
+    k_mutex_lock(&rpc_transport_mutex, K_FOREVER);
+    atomic_set(&tx_busy, 1);
+
+    struct tx_state state = {.transport = get_selected_transport()};
+    if (!state.transport) {
+        // No host has talked to us yet: nowhere to send to.
         goto exit;
     }
 
-    void *user_data = selected_transport->tx_user_data ? selected_transport->tx_user_data() : NULL;
+    state.user_data = state.transport->tx_user_data ? state.transport->tx_user_data() : NULL;
 
-    pb_ostream_t stream = pb_ostream_for_tx_buf(user_data);
-
+    pb_ostream_t stream = {&rpc_tx_buffer_write, &state, SIZE_MAX, 0};
     uint8_t framing_byte = FRAMING_SOF;
-    ring_buf_put(&rpc_tx_buf, &framing_byte, 1);
 
-    selected_transport->tx_notify(&rpc_tx_buf, 1, false, user_data);
-
-    /* Now we are ready to encode the message! */
-    bool status = pb_encode(&stream, &zmk_studio_Response_msg, resp);
-
-    if (!status) {
-#if !IS_ENABLED(CONFIG_NANOPB_NO_ERRMSG)
-        LOG_ERR("Failed to encode the message %s", stream.errmsg);
-#endif // !IS_ENABLED(CONFIG_NANOPB_NO_ERRMSG)
-        return -EINVAL;
+    if (!tx_put(&state, &framing_byte, 1, false) ||
+        !pb_encode(&stream, &zmk_studio_Response_msg, resp)) {
+        // The host only ever sees part of this frame; the next SOF starts a new one.
+        zmk_rpc_tx_discard();
+        ret = -EIO;
+        goto exit;
     }
 
     framing_byte = FRAMING_EOF;
-    ring_buf_put(&rpc_tx_buf, &framing_byte, 1);
+    if (!tx_put(&state, &framing_byte, 1, false)) {
+        zmk_rpc_tx_discard();
+        ret = -EIO;
+        goto exit;
+    }
 
-    selected_transport->tx_notify(&rpc_tx_buf, 1, true, user_data);
+    state.transport->tx_notify(&rpc_tx_buf, 0, true, state.user_data);
 
 exit:
+    atomic_set(&tx_busy, 0);
     k_mutex_unlock(&rpc_transport_mutex);
-    return 0;
+    return ret;
 }
 
 static void rpc_main(void) {
@@ -242,42 +297,24 @@ static void rpc_main(void) {
 K_THREAD_DEFINE(studio_rpc_thread, CONFIG_ZMK_STUDIO_RPC_THREAD_STACK_SIZE, rpc_main, NULL, NULL,
                 NULL, K_LOWEST_APPLICATION_THREAD_PRIO, 0, 0);
 
-static void refresh_selected_transport(void) {
-    enum zmk_transport transport = zmk_endpoint_get_selected().transport;
+K_MSGQ_DEFINE(rpc_notification_msgq, sizeof(zmk_studio_Notification),
+              CONFIG_ZMK_STUDIO_RPC_NOTIFICATION_QUEUE_SIZE, 4);
 
-    k_mutex_lock(&rpc_transport_mutex, K_FOREVER);
+static void rpc_notification_main(void) {
+    for (;;) {
+        zmk_studio_Response resp = zmk_studio_Response_init_zero;
+        resp.which_type = zmk_studio_Response_notification_tag;
+        k_msgq_get(&rpc_notification_msgq, &resp.type.notification, K_FOREVER);
 
-    if (selected_transport && selected_transport->transport == transport) {
-        goto exit_refresh;
-    }
-
-    if (selected_transport) {
-        if (selected_transport->rx_stop) {
-            selected_transport->rx_stop();
-        }
-        selected_transport = NULL;
-#if IS_ENABLED(CONFIG_ZMK_STUDIO_LOCK_ON_DISCONNECT)
-        zmk_studio_core_lock();
-#endif
-    }
-
-    STRUCT_SECTION_FOREACH(zmk_rpc_transport, t) {
-        if (t->transport == transport) {
-            selected_transport = t;
-            if (selected_transport->rx_start) {
-                selected_transport->rx_start();
-            }
-            break;
+        int err = send_response(&resp);
+        if (err < 0) {
+            LOG_WRN("Failed to send an RPC notification %d", err);
         }
     }
-
-    if (!selected_transport) {
-        LOG_WRN("Failed to select a transport!");
-    }
-
-exit_refresh:
-    k_mutex_unlock(&rpc_transport_mutex);
 }
+
+K_THREAD_DEFINE(studio_rpc_notification_thread, CONFIG_ZMK_STUDIO_RPC_NOTIFICATION_STACK_SIZE,
+                rpc_notification_main, NULL, NULL, NULL, K_LOWEST_APPLICATION_THREAD_PRIO, 0, 0);
 
 static int zmk_rpc_init(void) {
     int prev_choice = -1;
@@ -306,26 +343,30 @@ static int zmk_rpc_init(void) {
         prev_sub->handlers_end_index = i - 1;
     }
 
-    refresh_selected_transport();
+    STRUCT_SECTION_FOREACH(zmk_rpc_transport, t) {
+        if (t->rx_start) {
+            t->rx_start();
+        }
+    }
 
     return 0;
 }
 
 SYS_INIT(zmk_rpc_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
 
-static int studio_rpc_listener_cb(const zmk_event_t *eh) {
-    struct zmk_endpoint_changed *ep_changed = as_zmk_endpoint_changed(eh);
-    if (ep_changed) {
-        refresh_selected_transport();
-        return ZMK_EV_EVENT_BUBBLE;
+static void queue_notification(const zmk_studio_Notification *n) {
+    if (!get_selected_transport()) {
+        return;
     }
+    if (k_msgq_put(&rpc_notification_msgq, n, K_NO_WAIT) < 0) {
+        LOG_WRN("RPC notification queue full, dropping a notification");
+    }
+}
 
+static int studio_rpc_listener_cb(const zmk_event_t *eh) {
     struct zmk_studio_rpc_notification *rpc_notify = as_zmk_studio_rpc_notification(eh);
     if (rpc_notify) {
-        zmk_studio_Response resp = zmk_studio_Response_init_zero;
-        resp.which_type = zmk_studio_Response_notification_tag;
-        resp.type.notification = rpc_notify->notification;
-        send_response(&resp);
+        queue_notification(&rpc_notify->notification);
         return ZMK_EV_EVENT_BUBBLE;
     }
 
@@ -333,8 +374,7 @@ static int studio_rpc_listener_cb(const zmk_event_t *eh) {
     STRUCT_SECTION_FOREACH(zmk_rpc_event_mapper, mapper) {
         int ret = mapper->func(eh, &n);
         if (ret >= 0) {
-            raise_zmk_studio_rpc_notification(
-                (struct zmk_studio_rpc_notification){.notification = n});
+            queue_notification(&n);
             break;
         }
     }
@@ -343,5 +383,4 @@ static int studio_rpc_listener_cb(const zmk_event_t *eh) {
 }
 
 ZMK_LISTENER(studio_rpc, studio_rpc_listener_cb);
-ZMK_SUBSCRIPTION(studio_rpc, zmk_endpoint_changed);
 ZMK_SUBSCRIPTION(studio_rpc, zmk_studio_rpc_notification);

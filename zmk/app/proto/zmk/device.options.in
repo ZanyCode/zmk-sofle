@@ -1,0 +1,4 @@
+zmk.device.FirmwareVersion.zmk_version max_size:16
+zmk.device.FirmwareVersion.commit max_size:24
+zmk.device.Info.name max_size:32
+zmk.device.Info.serial_number max_size:16

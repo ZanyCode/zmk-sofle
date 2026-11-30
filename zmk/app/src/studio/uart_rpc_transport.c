@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: MIT
  */
 
+// RPC over USB serial (CDC ACM). Local changes: always listening (see rpc.c); output is dropped
+// while no host has the port open (DTR low), and a full USB FIFO no longer makes the TX
+// interrupt spin.
+
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
@@ -20,8 +24,24 @@ LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 
 static const struct device *const uart_dev = DEVICE_DT_GET(UART_DEVICE_NODE);
 
+// True while a host has the serial port open.
+static bool host_listening(void) {
+#if IS_ENABLED(CONFIG_UART_LINE_CTRL)
+    uint32_t dtr = 0;
+    if (uart_line_ctrl_get(uart_dev, UART_LINE_CTRL_DTR, &dtr) == 0) {
+        return dtr != 0;
+    }
+#endif
+    return true;
+}
+
 static void tx_notify(struct ring_buf *tx_ring_buf, size_t written, bool msg_done,
                       void *user_data) {
+    if (!host_listening()) {
+        zmk_rpc_tx_discard();
+        return;
+    }
+
     if (msg_done || (ring_buf_size_get(tx_ring_buf) > (ring_buf_capacity_get(tx_ring_buf) / 2))) {
 #if IS_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN)
         uart_irq_tx_enable(uart_dev);
@@ -44,23 +64,18 @@ static void tx_notify(struct ring_buf *tx_ring_buf, size_t written, bool msg_don
 
 static void uart_rx_main(void) {
     for (;;) {
-        uint8_t *buf;
-        struct ring_buf *ring_buf = zmk_rpc_get_rx_buf();
-        uint32_t claim_len = ring_buf_put_claim(ring_buf, &buf, 1);
-
-        if (claim_len < 1) {
-            LOG_WRN("NO CLAIM ABLE TO BE HAD");
+        uint8_t c;
+        if (uart_poll_in(uart_dev, &c) < 0) {
             k_sleep(K_MSEC(1));
             continue;
         }
 
-        if (uart_poll_in(uart_dev, buf) < 0) {
-            ring_buf_put_finish(ring_buf, 0);
-            k_sleep(K_MSEC(1));
-        } else {
-            ring_buf_put_finish(ring_buf, 1);
-            zmk_rpc_rx_notify();
+        if (!zmk_rpc_rx_accept(ZMK_TRANSPORT_USB) ||
+            ring_buf_put(zmk_rpc_get_rx_buf(), &c, 1) < 1) {
+            LOG_WRN("Dropping an incoming RPC byte");
+            continue;
         }
+        zmk_rpc_rx_notify();
     }
 }
 
@@ -91,50 +106,46 @@ ZMK_RPC_TRANSPORT(uart, ZMK_TRANSPORT_USB, start_rx, stop_rx, NULL, tx_notify);
 
 #if IS_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN)
 
-/*
- * Read characters from UART until line end is detected. Afterwards push the
- * data to the message queue.
- */
 static void serial_cb(const struct device *dev, void *user_data) {
     if (!uart_irq_update(uart_dev)) {
         return;
     }
 
     if (uart_irq_rx_ready(uart_dev)) {
-        /* read until FIFO empty */
-        uint32_t last_read = 0, len = 0;
+        // Read the FIFO empty; keep the bytes only if the RPC core takes this transport.
+        bool accept = zmk_rpc_rx_accept(ZMK_TRANSPORT_USB);
         struct ring_buf *buf = zmk_rpc_get_rx_buf();
+        uint32_t last_read;
         do {
             uint8_t *buffer;
-            len = ring_buf_put_claim(buf, &buffer, buf->size);
+            uint32_t len = accept ? ring_buf_put_claim(buf, &buffer, buf->size) : 0;
             if (len > 0) {
                 last_read = uart_fifo_read(uart_dev, buffer, len);
-
                 ring_buf_put_finish(buf, last_read);
             } else {
-                LOG_ERR("Dropping incoming RPC byte, insufficient room in the RX buffer. Bump "
-                        "CONFIG_ZMK_STUDIO_RPC_RX_BUF_SIZE.");
                 uint8_t dummy;
                 last_read = uart_fifo_read(uart_dev, &dummy, 1);
+                if (last_read > 0) {
+                    LOG_WRN("Dropping an incoming RPC byte");
+                }
             }
-        } while (last_read && last_read == len);
+        } while (last_read > 0);
 
-        zmk_rpc_rx_notify();
+        if (accept) {
+            zmk_rpc_rx_notify();
+        }
     }
 
     if (uart_irq_tx_ready(uart_dev)) {
         struct ring_buf *tx_buf = zmk_rpc_get_tx_buf();
-        uint32_t len;
-        while ((len = ring_buf_size_get(tx_buf)) > 0) {
-            uint8_t *buf;
-            uint32_t claim_len = ring_buf_get_claim(tx_buf, &buf, tx_buf->size);
+        uint8_t *buf;
+        uint32_t claim_len = ring_buf_get_claim(tx_buf, &buf, tx_buf->size);
 
-            if (claim_len == 0) {
-                continue;
-            }
-
+        if (claim_len == 0) {
+            uart_irq_tx_disable(uart_dev);
+        } else {
+            // Whatever the USB FIFO does not take now goes on the next TX-ready interrupt.
             int sent = uart_fifo_fill(uart_dev, buf, claim_len);
-
             ring_buf_get_finish(tx_buf, MAX(sent, 0));
         }
     }

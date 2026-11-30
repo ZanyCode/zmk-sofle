@@ -101,13 +101,23 @@ config ZMK_STUDIO_RPC_THREAD_STACK_SIZE
     int "RPC Thread Stack Size"
     default 4096
 
+config ZMK_STUDIO_RPC_NOTIFICATION_STACK_SIZE
+    int "Notification Thread Stack Size"
+    default 2048
+
+config ZMK_STUDIO_RPC_NOTIFICATION_QUEUE_SIZE
+    int "Notification Queue Size"
+    default 16
+
+# Big enough for a whole request: a Bluetooth write that does not fit is refused, so the host
+# retries it, and USB serial bytes that do not fit are lost.
 config ZMK_STUDIO_RPC_RX_BUF_SIZE
     int "RX Buffer Size"
-    default 30
+    default 512
 
 config ZMK_STUDIO_RPC_TX_BUF_SIZE
     int "TX Buffer Size"
-    default 64
+    default 256
 
 endif
 

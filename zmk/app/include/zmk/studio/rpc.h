@@ -219,6 +219,19 @@ struct ring_buf *zmk_rpc_get_tx_buf(void);
 struct ring_buf *zmk_rpc_get_rx_buf(void);
 void zmk_rpc_rx_notify(void);
 
+/**
+ * @brief A transport calls this before putting received bytes into the RX buffer. Responses and
+ *        notifications go to the transport the last request came from: a transport that is not
+ *        the current one takes over when no request or response is in progress, otherwise its
+ *        bytes must be dropped (returns false). Safe to call from an ISR.
+ */
+bool zmk_rpc_rx_accept(enum zmk_transport transport);
+
+/**
+ * @brief Drops all queued TX bytes, for a transport whose host has gone away.
+ */
+void zmk_rpc_tx_discard(void);
+
 #define ZMK_RPC_TRANSPORT(name, _transport, _rx_start, _rx_stop, _tx_user_data, _tx_notify)        \
     STRUCT_SECTION_ITERABLE(zmk_rpc_transport, name) = {                                           \
         .transport = _transport,                                                                   \

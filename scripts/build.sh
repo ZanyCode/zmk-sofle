@@ -75,6 +75,13 @@ with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
 PY
 }
 
+# Commit of this repository, compiled into the firmware (read by the management app).
+commit=$(git -C "$REPO" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
+  commit="$commit-dirty"
+fi
+echo "=== firmware commit $commit"
+
 built=0
 while IFS='|' read -r name board shield snippet cmake_args; do
   if [ -n "$TARGET" ] && [[ "$name" != *"$TARGET"* ]]; then
@@ -88,6 +95,7 @@ while IFS='|' read -r name board shield snippet cmake_args; do
   # shellcheck disable=SC2086 # cmake_args is a space-separated list on purpose
   west build -s "$ZMK_SRC/app" -d "$dir" -b "$board" ${snippet:+-S "$snippet"} -- \
     -DZMK_CONFIG="$REPO/config" -DZMK_EXTRA_MODULES="$REPO" ${shield:+-DSHIELD="$shield"} \
+    -DZMK_FIRMWARE_COMMIT="$commit" \
     $cmake_args < /dev/null
   cp "$dir/zephyr/zmk.uf2" "$REPO/firmware/$name.uf2"
   make_dfu_package "$dir/zephyr/zmk.bin" "$REPO/firmware/$name.zip"

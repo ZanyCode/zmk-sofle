@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+// Device information and status for the management app (app/SofleManager).
+
+package zmk.device;
+
+message Request {
+    oneof request_type {
+        bool get_info = 1;
+        bool get_status = 2;
+    }
+}
+
+message Response {
+    oneof response_type {
+        Info get_info = 1;
+        Status get_status = 2;
+    }
+}
+
+message FirmwareVersion {
+    // Version of the ZMK sources, e.g. "0.3.0". Empty for the right half.
+    string zmk_version = 1;
+    // Git commit of the keyboard repository, e.g. "84f6add5c1e2" or "84f6add5c1e2-dirty".
+    string commit = 2;
+}
+
+message Info {
+    // Bumped when a message changes incompatibly.
+    uint32 protocol_version = 1;
+    string name = 2;
+    bytes serial_number = 3;
+    FirmwareVersion left = 4;
+    // Not set until the right half has connected since the left half started.
+    FirmwareVersion right = 5;
+}
+
+enum Output {
+    OUTPUT_NONE = 0;
+    OUTPUT_USB = 1;
+    OUTPUT_BLE = 2;
+}
+
+message Half {
+    // The left half is always connected.
+    bool connected = 1;
+    // State of charge in percent; 0 while unknown (right half not connected yet).
+    uint32 battery_percent = 2;
+}
+
+message Status {
+    Half left = 1;
+    Half right = 2;
+    // Where key presses go.
+    Output output = 3;
+    // Selected Bluetooth profile (0-based) and whether a host is connected on it.
+    uint32 ble_profile = 4;
+    bool ble_profile_connected = 5;
+    // USB cable plugged in (left half).
+    bool usb_powered = 6;
+}

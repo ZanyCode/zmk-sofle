@@ -108,6 +108,12 @@ target_sources_ifdef(CONFIG_ZMK_BACKLIGHT app PRIVATE src/backlight.c)
 target_sources_ifdef(CONFIG_ZMK_LOW_PRIORITY_WORK_QUEUE app PRIVATE src/workqueue.c)
 target_sources(app PRIVATE src/main.c)
 
+# Commit of the keyboard repository, set by scripts/build.sh. Only this file sees it, so a new
+# commit recompiles one file instead of the whole firmware.
+target_sources(app PRIVATE src/firmware_version.c)
+set_source_files_properties(src/firmware_version.c PROPERTIES
+  COMPILE_DEFINITIONS "ZMK_FIRMWARE_COMMIT=\"${ZMK_FIRMWARE_COMMIT}\"")
+
 add_subdirectory(src/display/)
 add_subdirectory_ifdef(CONFIG_SETTINGS src/settings/)
 
@@ -120,12 +126,17 @@ if (CONFIG_ZMK_STUDIO_RPC)
     # Turn off the default nanopb behavior
   set(NANOPB_GENERATE_CPP_STANDALONE OFF)
 
-  nanopb_generate_cpp(proto_srcs proto_hdrs RELPATH ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/studio.proto
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/meta.proto
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/core.proto
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/behaviors.proto
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/keymap.proto
+  # The RPC messages live in proto/ (started as a copy of zmk-studio-messages, now our own
+  # protocol shared with the management app in app/).
+  set(ZMK_PROTO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/proto)
+  # RELPATH makes the headers <proto/zmk/*.pb.h>.
+  nanopb_generate_cpp(proto_srcs proto_hdrs RELPATH ${CMAKE_CURRENT_SOURCE_DIR}
+                        ${ZMK_PROTO_DIR}/zmk/studio.proto
+                        ${ZMK_PROTO_DIR}/zmk/meta.proto
+                        ${ZMK_PROTO_DIR}/zmk/core.proto
+                        ${ZMK_PROTO_DIR}/zmk/behaviors.proto
+                        ${ZMK_PROTO_DIR}/zmk/keymap.proto
+                        ${ZMK_PROTO_DIR}/zmk/device.proto
   )
 
   target_include_directories(app PUBLIC ${CMAKE_CURRENT_BINARY_DIR})

@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="SofleManager.Cli/SofleManager.Cli.csproj" />
+  <Project Path="SofleManager.Core/SofleManager.Core.csproj" />
+  <Project Path="SofleManager/SofleManager.csproj" />
+</Solution>
