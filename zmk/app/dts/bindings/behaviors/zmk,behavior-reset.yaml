@@ -13,3 +13,10 @@ properties:
     default: 0
   bootloader:
     type: boolean
+  magic:
+    type: int
+    default: 0
+    description: |
+      Raw value for the bootloader's magic register, written before the reboot. Takes
+      precedence over "bootloader" and "type". With the Adafruit nRF52 bootloader, 0xA8
+      starts its Bluetooth (legacy Nordic) DFU mode.

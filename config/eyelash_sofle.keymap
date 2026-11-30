@@ -125,6 +125,16 @@
 
             // hold-trigger-on-release;
         };
+
+        // Reboots the half it is pressed on into the bootloader's Bluetooth update mode
+        // (Adafruit nRF52 bootloader, magic 0xA8); scripts/flash-ble.ps1 then uploads the firmware.
+        // Node name <= 8 characters, as the right half has to be able to run it.
+        ble_dfu: bledfu {
+            compatible = "zmk,behavior-reset";
+            #binding-cells = <0>;
+            magic = <0xA8>;
+            display-name = "Bluetooth DFU";
+        };
     };
 
     macros {
@@ -259,11 +269,12 @@
             sensor-bindings = <&inc_dec_kp C_VOLUME_UP C_VOL_DN>;
         };
 
-        // &bootloader resets only the half it is pressed on: top-left = left half, top-right = right half.
+        // &bootloader (USB) and &ble_dfu (Bluetooth) only act on the half they are pressed on:
+        // outer two top-row keys of each half.
         system {
             display-name = "system";
             bindings = <
-&bootloader  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &bootloader
+&bootloader  &ble_dfu  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &ble_dfu  &bootloader
 &trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &trans
 &trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &trans
 &trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &trans

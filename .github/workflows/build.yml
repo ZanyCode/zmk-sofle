@@ -33,5 +33,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
-          path: firmware/*.uf2
+          path: |
+            firmware/*.uf2
+            firmware/*.zip
           if-no-files-found: error

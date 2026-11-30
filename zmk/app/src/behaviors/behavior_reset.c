@@ -17,6 +17,7 @@
 #if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE)
 
 #include <zephyr/retention/bootmode.h>
+#include <zephyr/retention/retention.h>
 
 #endif /* IS_ENABLED(CONFIG_RETENTION_BOOT_MODE) */
 
@@ -29,7 +30,20 @@ struct behavior_reset_config {
 #else
     int type;
 #endif /* IS_ENABLED(CONFIG_RETENTION_BOOT_MODE) */
+    uint32_t magic;
 };
+
+#if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE) && DT_HAS_CHOSEN(zmk_magic_boot_mode)
+// Writes a raw value to the register the bootloader reads after the reboot, for modes the
+// boot mode API has no name for (e.g. 0xA8: Bluetooth DFU in the Adafruit nRF52 bootloader).
+static int write_bootloader_magic(uint32_t magic) {
+    const struct device *magic_dev = DEVICE_DT_GET(DT_CHOSEN(zmk_magic_boot_mode));
+    uint32_t val = magic; // little-endian: a one-byte register gets the low byte
+
+    return retention_write(magic_dev, 0, (const uint8_t *)&val,
+                           MIN(sizeof(val), DT_REG_SIZE(DT_CHOSEN(zmk_magic_boot_mode))));
+}
+#endif
 
 static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
                                      struct zmk_behavior_binding_event event) {
@@ -37,6 +51,19 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
     const struct behavior_reset_config *cfg = dev->config;
 
 #if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE)
+#if DT_HAS_CHOSEN(zmk_magic_boot_mode)
+    if (cfg->magic != 0) {
+        int err = write_bootloader_magic(cfg->magic);
+        if (err < 0) {
+            LOG_ERR("Failed to write the bootloader magic value (%d)", err);
+            return ZMK_BEHAVIOR_OPAQUE;
+        }
+
+        sys_reboot(SYS_REBOOT_WARM);
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
+#endif
+
     int ret = bootmode_set(cfg->boot_mode);
     if (ret < 0) {
         LOG_ERR("Failed to set the bootloader mode (%d)", ret);
@@ -47,7 +74,7 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
 #else
     // See
     // https://github.com/adafruit/Adafruit_nRF52_Bootloader/blob/d6b28e66053eea467166f44875e3c7ec741cb471/src/main.c#L107
-    sys_reboot(cfg->type);
+    sys_reboot(cfg->magic != 0 ? (int)cfg->magic : cfg->type);
 #endif /* IS_ENABLED(CONFIG_RETENTION_BOOT_MODE) */
 
     return ZMK_BEHAVIOR_OPAQUE;
@@ -67,6 +94,7 @@ static const struct behavior_driver_api behavior_reset_driver_api = {
             IS_ENABLED(CONFIG_RETENTION_BOOT_MODE),                                                \
             (DT_INST_PROP(n, bootloader) ? BOOT_MODE_TYPE_BOOTLOADER : BOOT_MODE_TYPE_NORMAL),     \
             (.type = DT_INST_PROP(n, type))),                                                      \
+        .magic = DT_INST_PROP(n, magic),                                                           \
     };                                                                                             \
     BEHAVIOR_DT_INST_DEFINE(n, NULL, NULL, NULL, &behavior_reset_config_##n, POST_KERNEL,          \
                             CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &behavior_reset_driver_api);

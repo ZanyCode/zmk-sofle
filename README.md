@@ -40,7 +40,24 @@ git subtree pull --prefix=zmk https://github.com/zmkfirmware/zmk.git main --squa
 
 Resolve any conflicts with the local changes like a normal merge, then rebuild and test.
 
-# Flashing
+# Flashing over Bluetooth (default)
+
+```powershell
+.\scripts\flash-ble.ps1              # left half, then right half
+.\scripts\flash-ble.ps1 -Half left   # keymap-only changes
+```
+
+No cable needed. For each half, hold both layer thumb keys (the right one first) and press `1`
+on the left half or `0` on the right half (system layer): the half reboots into its bootloader's
+Bluetooth update mode, and the script finds it and uploads the `.zip` from `firmware/` (about
+10 s per half). The first time it sees each half, it asks which half it is and then refuses to
+put left firmware on the right half or vice versa.
+
+This speed needs Adafruit bootloader 0.10.0 or newer (`INFO_UF2.TXT` on the bootloader drive
+shows the version); older ones work too, at about a sixth of the speed. The uploader is compiled
+on first use with the C# compiler that comes with Windows.
+
+# Flashing over USB
 
 ```powershell
 .\scripts\flash.ps1              # left half, then right half
@@ -48,9 +65,12 @@ Resolve any conflicts with the local changes like a normal merge, then rebuild a
 ```
 
 The script waits for a half in bootloader mode and copies the matching file. To enter bootloader
-mode, hold both layer thumb keys and press that half's top outer corner key, or double-press
-the half's reset button. Put only one half into bootloader mode at a time.
-ZMK comes from the `zephyr-4.1` branch of ZanyCode/zmk (see `config/west.yml`).
+mode, hold both layer thumb keys (right one first) and press that half's top outer corner key,
+or double-press the half's reset button. Put only one half into bootloader mode at a time.
+
+To update the bootloader itself, copy `update-nice_nano_bootloader-<version>_nosd.uf2` from the
+[Adafruit_nRF52_Bootloader releases](https://github.com/adafruit/Adafruit_nRF52_Bootloader/releases)
+onto the bootloader drive, then flash the firmware again.
 
 # Sofle Keymap
 

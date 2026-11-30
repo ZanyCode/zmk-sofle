@@ -51,6 +51,30 @@ for entry in yaml.safe_load(open(sys.argv[1]))["include"]:
     print("|".join((name, board, shield, entry.get("snippet", ""), entry.get("cmake-args", ""))))
 PY
 
+# Bluetooth update package for the Adafruit nRF52 bootloader (legacy Nordic DFU, as made by
+# "adafruit-nrfutil dfu genpkg --dev-type 0x0052"): the app image plus a 14-byte init packet
+# (device type, revision, app version, required SoftDevice list = any, CRC16 of the image).
+# Uploaded by scripts/flash-ble.ps1 or the nRF Device Firmware Update app.
+make_dfu_package() {
+  python3 - "$1" "$2" <<'PY'
+import binascii, json, struct, sys, zipfile
+image = open(sys.argv[1], "rb").read()
+crc = binascii.crc_hqx(image, 0xFFFF)  # CRC-16/CCITT-FALSE, as Nordic's crc16_compute
+fields = {"device_type": 0x0052, "device_revision": 0xFFFF,
+          "application_version": 0xFFFFFFFF, "softdevice_req": [0xFFFE], "firmware_crc16": crc}
+init = struct.pack("<HHIHHH", fields["device_type"], fields["device_revision"],
+                   fields["application_version"], 1, 0xFFFE, crc)
+manifest = {"manifest": {"application": {"bin_file": "application.bin",
+                                         "dat_file": "application.dat",
+                                         "init_packet_data": fields},
+                         "dfu_version": 0.5}}
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("manifest.json", json.dumps(manifest, indent=4))
+    z.writestr("application.bin", image)
+    z.writestr("application.dat", init)
+PY
+}
+
 built=0
 while IFS='|' read -r name board shield snippet cmake_args; do
   if [ -n "$TARGET" ] && [[ "$name" != *"$TARGET"* ]]; then
@@ -66,6 +90,7 @@ while IFS='|' read -r name board shield snippet cmake_args; do
     -DZMK_CONFIG="$REPO/config" -DZMK_EXTRA_MODULES="$REPO" ${shield:+-DSHIELD="$shield"} \
     $cmake_args < /dev/null
   cp "$dir/zephyr/zmk.uf2" "$REPO/firmware/$name.uf2"
+  make_dfu_package "$dir/zephyr/zmk.bin" "$REPO/firmware/$name.zip"
   built=$((built + 1))
 done < /tmp/targets
 
