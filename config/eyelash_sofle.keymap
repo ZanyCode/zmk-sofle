@@ -14,6 +14,14 @@
 #define KEYS_R 7 8 9 10 11 12 20 21 22 23 24 25 33 34 35 36 37 38 46 47 48 49 50 51 58 59 60 61 62 63 64 65 66 67 68 69 70 26
 #define KEYS_COPY_PASTE_SAVE  28 40 41 42 43
 
+// Empty layer for the reserved slots below.
+#define EMPTY_LAYER \
+    &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans \
+    &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans \
+    &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans \
+    &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans \
+    &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans &trans
+
 &msc {
     acceleration-exponent = <1>;      // 0
     time-to-max-speed-ms = <100>;       // 300
@@ -280,6 +288,27 @@
 &trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans  &trans
 &trans  &trans  &trans  &trans  &trans  &trans    &trans  &trans  &trans  &trans  &trans  &trans
             >;
+        };
+
+        // Free slots for layers added in the management app (or ZMK Studio).
+        reserved_1 {
+            status = "reserved";
+            bindings = <EMPTY_LAYER>;
+        };
+
+        reserved_2 {
+            status = "reserved";
+            bindings = <EMPTY_LAYER>;
+        };
+
+        reserved_3 {
+            status = "reserved";
+            bindings = <EMPTY_LAYER>;
+        };
+
+        reserved_4 {
+            status = "reserved";
+            bindings = <EMPTY_LAYER>;
         };
     };
 };

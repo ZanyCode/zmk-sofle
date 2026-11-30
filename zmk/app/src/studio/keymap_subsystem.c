@@ -50,6 +50,34 @@ static bool encode_layer_bindings(pb_ostream_t *stream, const pb_field_t *field,
     return true;
 }
 
+// Encoder bindings (local addition): behavior_id 0 when the layer has none (falls through).
+static bool encode_sensor_bindings(pb_ostream_t *stream, const pb_field_t *field,
+                                   void *const *arg) {
+    const zmk_keymap_layer_id_t layer_id = *(uint8_t *)*arg;
+
+    for (uint8_t s = 0; s < zmk_keymap_sensor_count(); s++) {
+        const struct zmk_behavior_binding *binding = zmk_keymap_get_sensor_binding(layer_id, s);
+
+        zmk_keymap_BehaviorBinding bb = zmk_keymap_BehaviorBinding_init_zero;
+
+        if (binding && binding->behavior_dev) {
+            bb.behavior_id = zmk_behavior_get_local_id(binding->behavior_dev);
+            bb.param1 = binding->param1;
+            bb.param2 = binding->param2;
+        }
+
+        if (!pb_encode_tag_for_field(stream, field)) {
+            return false;
+        }
+
+        if (!pb_encode_submessage(stream, &zmk_keymap_BehaviorBinding_msg, &bb)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 static bool encode_layer_name(pb_ostream_t *stream, const pb_field_t *field, void *const *arg) {
     const zmk_keymap_layer_index_t layer_idx = *(uint8_t *)*arg;
 
@@ -87,6 +115,9 @@ static bool encode_keymap_layers(pb_ostream_t *stream, const pb_field_t *field, 
 
         layer.bindings.funcs.encode = encode_layer_bindings;
         layer.bindings.arg = &layer_id;
+
+        layer.sensor_bindings.funcs.encode = encode_sensor_bindings;
+        layer.sensor_bindings.arg = &layer_id;
 
         if (!pb_encode_submessage(stream, &zmk_keymap_Layer_msg, &layer)) {
             LOG_WRN("Failed to encode layer submessage");
@@ -169,6 +200,47 @@ zmk_studio_Response set_layer_binding(const zmk_studio_Request *req) {
         .notification = KEYMAP_NOTIFICATION(unsaved_changes_status_changed, true)});
 
     return KEYMAP_RESPONSE(set_layer_binding,
+                           zmk_keymap_SetLayerBindingResponse_SET_LAYER_BINDING_RESP_OK);
+}
+
+// Encoder binding (local addition). Behavior id 0 clears it: the encoder falls through.
+zmk_studio_Response set_sensor_binding(const zmk_studio_Request *req) {
+    LOG_DBG("");
+    const zmk_keymap_SetSensorBindingRequest *set_req =
+        &req->subsystem.keymap.request_type.set_sensor_binding;
+
+    struct zmk_behavior_binding binding = {0};
+
+    if (set_req->binding.behavior_id != 0) {
+        const char *behavior_name =
+            zmk_behavior_find_behavior_name_from_local_id(set_req->binding.behavior_id);
+        if (!behavior_name) {
+            return KEYMAP_RESPONSE(
+                set_sensor_binding,
+                zmk_keymap_SetLayerBindingResponse_SET_LAYER_BINDING_RESP_INVALID_BEHAVIOR);
+        }
+        binding = (struct zmk_behavior_binding){
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS_IN_BINDINGS)
+            .local_id = set_req->binding.behavior_id,
+#endif
+            .behavior_dev = behavior_name,
+            .param1 = set_req->binding.param1,
+            .param2 = set_req->binding.param2,
+        };
+    }
+
+    int ret = zmk_keymap_set_sensor_binding(set_req->layer_id, set_req->sensor_index, binding);
+    if (ret < 0) {
+        LOG_WRN("Setting the sensor binding failed with %d", ret);
+        return KEYMAP_RESPONSE(
+            set_sensor_binding,
+            zmk_keymap_SetLayerBindingResponse_SET_LAYER_BINDING_RESP_INVALID_LOCATION);
+    }
+
+    raise_zmk_studio_rpc_notification((struct zmk_studio_rpc_notification){
+        .notification = KEYMAP_NOTIFICATION(unsaved_changes_status_changed, true)});
+
+    return KEYMAP_RESPONSE(set_sensor_binding,
                            zmk_keymap_SetLayerBindingResponse_SET_LAYER_BINDING_RESP_OK);
 }
 
@@ -407,6 +479,9 @@ zmk_studio_Response add_layer(const zmk_studio_Request *req) {
         resp.result.ok.layer.bindings.funcs.encode = encode_layer_bindings;
         resp.result.ok.layer.bindings.arg = &layer_id;
 
+        resp.result.ok.layer.sensor_bindings.funcs.encode = encode_sensor_bindings;
+        resp.result.ok.layer.sensor_bindings.arg = &layer_id;
+
         raise_zmk_studio_rpc_notification((struct zmk_studio_rpc_notification){
             .notification = KEYMAP_NOTIFICATION(unsaved_changes_status_changed, true)});
     } else {
@@ -473,6 +548,9 @@ zmk_studio_Response restore_layer(const zmk_studio_Request *req) {
         resp.result.ok.bindings.funcs.encode = encode_layer_bindings;
         resp.result.ok.bindings.arg = (void *)&restore_req->layer_id;
 
+        resp.result.ok.sensor_bindings.funcs.encode = encode_sensor_bindings;
+        resp.result.ok.sensor_bindings.arg = (void *)&restore_req->layer_id;
+
         raise_zmk_studio_rpc_notification((struct zmk_studio_rpc_notification){
             .notification = KEYMAP_NOTIFICATION(unsaved_changes_status_changed, true)});
     } else {
@@ -536,6 +614,7 @@ ZMK_RPC_SUBSYSTEM_HANDLER(keymap, add_layer, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(keymap, remove_layer, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(keymap, restore_layer, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(keymap, set_layer_props, ZMK_STUDIO_RPC_HANDLER_SECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(keymap, set_sensor_binding, ZMK_STUDIO_RPC_HANDLER_SECURED);
 
 // Keymap notifications are raised directly; this maps no events. It must not claim them either:
 // mappers are tried in name order and the first one that returns >= 0 wins.

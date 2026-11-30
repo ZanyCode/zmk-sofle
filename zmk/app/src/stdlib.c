@@ -18,8 +18,11 @@
 size_t strlcpy(char *dst, const char *src, size_t size) {
     const size_t len = strlen(src);
     if (size != 0) {
-        memcpy(dst, src, (len > size - 1) ? size - 1 : len);
-        dst[size - 1] = 0;
+        const size_t copied = (len > size - 1) ? size - 1 : len;
+        memcpy(dst, src, copied);
+        // Terminate after the copy (upstream only wrote dst[size - 1], so a shorter string kept
+        // the tail of the longer one before it).
+        dst[copied] = 0;
     }
     return len;
 }

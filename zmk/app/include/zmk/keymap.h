@@ -59,6 +59,14 @@ const struct zmk_behavior_binding *zmk_keymap_get_layer_binding_at_idx(zmk_keyma
 int zmk_keymap_set_layer_binding_at_idx(zmk_keymap_layer_id_t layer, uint16_t binding_idx,
                                         const struct zmk_behavior_binding binding);
 
+/* Encoder (sensor) bindings: one per sensor and layer. A binding without a behavior falls
+ * through to the layers below. Count is 0 when the keymap has no sensors. */
+uint8_t zmk_keymap_sensor_count(void);
+const struct zmk_behavior_binding *zmk_keymap_get_sensor_binding(zmk_keymap_layer_id_t layer,
+                                                                 uint8_t sensor_index);
+int zmk_keymap_set_sensor_binding(zmk_keymap_layer_id_t layer, uint8_t sensor_index,
+                                  const struct zmk_behavior_binding binding);
+
 #if IS_ENABLED(CONFIG_ZMK_KEYMAP_LAYER_REORDERING)
 
 int zmk_keymap_add_layer(void);

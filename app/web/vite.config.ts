@@ -6,6 +6,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 export default defineConfig({
   plugins: [svelte()],
   base: "./",
-  server: { port: 5173, strictPort: true },
+  // The mock host reads config/eyelash_sofle.keymap (Export in the browser).
+  server: { port: 5173, strictPort: true, fs: { allow: [".", "../../config"] } },
   build: { outDir: "dist", emptyOutDir: true },
 });

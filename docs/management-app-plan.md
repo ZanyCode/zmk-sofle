@@ -1,6 +1,6 @@
 # Management app: plan
 
-Status: approved 2026-11-30; Phases 0 and 1 done, Phase 2 next. **Progress and next steps: see "Progress" at
+Status: approved 2026-11-30; Phases 0-2 done (Phase 2: rest of the editing paths still to verify on the keyboard), Phase 3 next. **Progress and next steps: see "Progress" at
 the end; update it whenever a step is done.**
 
 ## Goal
@@ -130,6 +130,68 @@ processors.
 ## Progress
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
+
+### Phase 2: keymap editing (2026-11-30)
+
+Firmware (`zmk/`; Studio's keymap requests already covered set binding, save/discard, layer
+add/remove/move/restore and names):
+- Encoder bindings: `Layer.sensor_bindings` (one per sensor, behavior id 0 = falls through) and
+  `keymap.Request.set_sensor_binding` (`SetSensorBindingRequest`, tag 13). `keymap.c` keeps a
+  stock copy, a pending bit per sensor, saves `keymap/s/<layer>/<sensor>`, and restores them on
+  discard and reset; `zmk_keymap_sensor_count/get_sensor_binding/set_sensor_binding`.
+- Free layer slots: four `status = "reserved"` layers (`reserved_1..4`, all `&trans` via
+  `EMPTY_LAYER`) at the end of `config/eyelash_sofle.keymap`; existing layer ids are unchanged.
+- Upstream bugs fixed: with reserved layers the saved layer order never matched (always "unsaved
+  changes"; `load_stock_keymap_layer_ordering`); a rename alone was no unsaved change; discard and
+  reset did not restore layer names; reset compared only part of a binding and could keep a
+  changed one (now deletes every saved binding); ZMK's own `strlcpy` (`src/stdlib.c`) terminated
+  only at the buffer end, so a shorter name kept the tail of the longer one ("systemst").
+- Behavior details send the last devicetree label (ZMK lists deprecated aliases first:
+  `inc_dec_cp: inc_dec_kp:`), because Export writes it.
+
+App:
+- `web/src/lib/editor.svelte.ts`: every edit goes to the keyboard at once and onto an undo stack
+  (set binding(s), knob, rename, add/duplicate/remove/move layer; undo of add/remove uses
+  remove/restore). Save (flash), Discard (back to saved, clears history), Reset to firmware
+  defaults (`core.reset_settings`). `keyboard.unsaved` from `check_unsaved_changes` and the
+  keymap notification.
+- `pages/Keymap.svelte` (design canvas Keymap screen): search with matches per layer, undo/redo
+  (Ctrl+Z/Y, Ctrl+S saves), unsaved bar, layer tabs + New layer, layer strip (name, what turns it
+  on, knob, move, duplicate, remove), board, inspector (`components/BindingEditor.svelte`: kinds
+  Key / Tap-hold / Layer / Macro / Shift variant / Tap dance / Media / Device / Special, parameters
+  from the behavior metadata; `KnobEditor.svelte`), key picker (`KeyPicker.svelte`: groups,
+  Windows-layout legends, "All keys" with every ZMK name, or press a key on the PC keyboard),
+  copy to all layers, swap, clear. Pressed keys select only while the window has focus.
+- Export to .keymap (`lib/export.ts`): rewrites only the `keymap { }` node of
+  `config/eyelash_sofle.keymap` (host methods `readKeymapFile` / `writeKeymapFile` find it from
+  the app's folder upwards): layers in their current order (keeps node names and the comments
+  above them), names, knob, free slots as reserved; renumbers layer references in bindings and in
+  the rest of the file (`layers`, `if-layers`, `then-layer`, `&mo/&tog/&to/&sl/&lt N`) when
+  layers moved or were removed; keeps the key names the file already uses (`N3`, not
+  `NUMBER_3`). Key names come from `lib/zmk-keys.json`, generated from ZMK's keys.h by
+  `web/scripts/gen-zmk-keys.mjs`. `web/scripts/test-export.mjs <keymap.json>` compares an export
+  with the file layer by layer (`sofle keymap --json` gives the keyboard's state).
+- CLI: `sofle keymap --json`; `keymap` prints encoder bindings and free slots; `selftest` checks
+  set binding, encoder binding, rename and add/remove layer, each followed by discard (skipped if
+  the keyboard already has unsaved changes).
+
+Verified on the keyboard (app connected over USB): selftest passes (incl. the editing checks);
+in the window a key changed on layer 2 and the layer renamed, saved; both survived two restarts;
+Export wrote exactly those changes into the keymap file (rest: column alignment only; the test
+export was reverted); Reset brought back the firmware's keymap. Export of an unchanged keyboard
+matches the file except for alternative spellings of one key (`RGUI` / `RIGHT_GUI`); with moved
+and removed layers (test data) combos and conditional layers are renumbered, comments untouched.
+In the browser (mock): key picker, undo, new layer, knob editor, export dialog.
+
+Not verified yet: hold-tap, layer and device editing, moving and duplicating layers on the real
+keyboard; editing over Bluetooth; building and flashing an exported keymap.
+
+Bluetooth update during this phase (`update.ps1 -ForceBluetooth`): right half fine; the left half
+(plugged in, forced to Bluetooth) dropped the link again in the erase, now on the 6 s
+PowerOptimized link (silent > 6 s). Collected in
+`%LOCALAPPDATA%\zmk-sofle\incidents\20261130-1852-left-erase-drop\` (logs, CURRENT.UF2, flash
+compare, erase history, README with the open questions) for a separate session; recovered over
+USB.
 
 ### Unattended firmware updates (done 2026-11-30, between phases 1 and 2)
 

@@ -1,6 +1,6 @@
 using SofleManager.Core;
 
-// sofle [info [--json]|status|keymap|live|selftest|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
+// sofle [info [--json]|status|keymap [--json]|live|selftest|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
 var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "info";
 if (command == "chars")
 {
@@ -31,7 +31,8 @@ try
             PrintStatus(await client.GetStatusAsync());
             break;
         case "keymap":
-            await PrintKeymap(client);
+            if (args.Contains("--json")) await PrintKeymapJson(client);
+            else await PrintKeymap(client);
             break;
         case "live":
             await PrintLive(client);
@@ -143,16 +144,36 @@ static async Task PrintKeymap(RpcClient client)
     foreach (var layer in keymap.Layers)
     {
         Console.WriteLine($"Layer id {layer.Id} \"{layer.Name}\":");
-        var cells = layer.Bindings.Select(b =>
+        string Cell(Zmk.Keymap.BehaviorBinding b)
         {
+            if (b.BehaviorId == 0) return "(falls through)";
             string label = behaviors.TryGetValue(b.BehaviorId, out var d) && d.Label.Length > 0 ? d.Label : $"#{b.BehaviorId}";
-            return $"&{label} {b.Param1:x} {b.Param2:x}".TrimEnd(' ', '0').Trim();
-        }).ToList();
+            string text = $"&{label}";
+            if (b.Param1 != 0 || b.Param2 != 0) text += $" {b.Param1:x}";
+            if (b.Param2 != 0) text += $" {b.Param2:x}";
+            return text;
+        }
+        var cells = layer.Bindings.Select(Cell).ToList();
         for (int i = 0; i < cells.Count; i += 13)
         {
             Console.WriteLine("  " + string.Join(" | ", cells.Skip(i).Take(13)));
         }
+        if (layer.SensorBindings.Count > 0)
+        {
+            Console.WriteLine("  encoders: " + string.Join(" | ", layer.SensorBindings.Select(Cell)));
+        }
     }
+    Console.WriteLine($"Free layer slots: {keymap.AvailableLayers}");
+}
+
+// { "behaviors": [GetBehaviorDetailsResponse...], "keymap": Keymap } as the app sees them
+// (protobuf JSON with default values), for testing the web code against the real keyboard.
+static async Task PrintKeymapJson(RpcClient client)
+{
+    var formatter = new Google.Protobuf.JsonFormatter(Google.Protobuf.JsonFormatter.Settings.Default.WithFormatDefaultValues(true));
+    var behaviors = await ReadBehaviors(client);
+    var keymap = (await client.CallAsync(new Zmk.Studio.Request { Keymap = new Zmk.Keymap.Request { GetKeymap = true } })).Keymap.GetKeymap;
+    Console.WriteLine("{\"behaviors\": [" + string.Join(",", behaviors.Values.Select(b => formatter.Format(b))) + "], \"keymap\": " + formatter.Format(keymap) + "}");
 }
 
 static async Task PrintLive(RpcClient client)
@@ -243,6 +264,90 @@ static async Task<int> SelfTest(RpcClient client)
         await client.CallAsync(new Zmk.Studio.Request { Live = new Zmk.Live.Request { Subscribe = false } });
         return (on.ActiveLayers & 1) == 1 ? null : $"active layers 0x{on.ActiveLayers:x}";
     });
+
+    // Editing: each check changes something in RAM, then discards it. Skipped when the keyboard
+    // already has unsaved changes (someone is editing: discarding would lose their work).
+    async Task<Zmk.Keymap.Response> Keymap(Zmk.Keymap.Request request) =>
+        (await client.CallAsync(new Zmk.Studio.Request { Keymap = request })).Keymap;
+    async Task<Zmk.Keymap.Keymap> ReadKeymap() => (await Keymap(new Zmk.Keymap.Request { GetKeymap = true })).GetKeymap;
+    async Task<bool> Unsaved() => (await Keymap(new Zmk.Keymap.Request { CheckUnsavedChanges = true })).CheckUnsavedChanges;
+    async Task Discard() => await Keymap(new Zmk.Keymap.Request { DiscardChanges = true });
+
+    if (await Unsaved())
+    {
+        Console.WriteLine("skip  editing checks: the keyboard has unsaved changes");
+    }
+    else
+    {
+        var before = await ReadKeymap();
+        var behaviors = await ReadBehaviors(client);
+        uint none = behaviors.Values.First(b => b.Type == "behavior-none").Id;
+        var last = before.Layers[^1];
+
+        await Check("keymap.set_layer_binding + discard", async () =>
+        {
+            var set = (await Keymap(new Zmk.Keymap.Request
+            {
+                SetLayerBinding = new Zmk.Keymap.SetLayerBindingRequest
+                    { LayerId = last.Id, KeyPosition = 2, Binding = new Zmk.Keymap.BehaviorBinding { BehaviorId = (int)none } },
+            })).SetLayerBinding;
+            if (set != Zmk.Keymap.SetLayerBindingResponse.SetLayerBindingRespOk) return $"set: {set}";
+            if (!await Unsaved()) return "no unsaved changes after a set";
+            await Discard();
+            var after = (await ReadKeymap()).Layers[^1].Bindings[2];
+            return after.Equals(last.Bindings[2]) ? null : $"after discard: {after}";
+        });
+
+        await Check("keymap.set_sensor_binding + discard (encoder bindings)", async () =>
+        {
+            var layer0 = before.Layers[0];
+            if (layer0.SensorBindings.Count == 0) return "no encoder bindings reported";
+            var set = (await Keymap(new Zmk.Keymap.Request
+            {
+                SetSensorBinding = new Zmk.Keymap.SetSensorBindingRequest
+                    { LayerId = layer0.Id, SensorIndex = 0, Binding = new Zmk.Keymap.BehaviorBinding() },
+            })).SetSensorBinding;
+            if (set != Zmk.Keymap.SetLayerBindingResponse.SetLayerBindingRespOk) return $"set: {set}";
+            var cleared = (await ReadKeymap()).Layers[0].SensorBindings[0];
+            if (cleared.BehaviorId != 0) return $"not cleared: {cleared}";
+            if (!await Unsaved()) return "no unsaved changes after a set";
+            await Discard();
+            var after = (await ReadKeymap()).Layers[0].SensorBindings[0];
+            return after.Equals(layer0.SensorBindings[0]) ? null : $"after discard: {after}";
+        });
+
+        await Check("keymap.set_layer_props + discard (name comes back)", async () =>
+        {
+            await Keymap(new Zmk.Keymap.Request { SetLayerProps = new Zmk.Keymap.SetLayerPropsRequest { LayerId = last.Id, Name = "Selftest" } });
+            if ((await ReadKeymap()).Layers[^1].Name != "Selftest") return "name not set";
+            if (!await Unsaved()) return "a rename alone is no unsaved change";
+            await Discard();
+            var name = (await ReadKeymap()).Layers[^1].Name;
+            return name == last.Name ? null : $"after discard: \"{name}\"";
+        });
+
+        await Check("keymap.add_layer / remove_layer + discard", async () =>
+        {
+            if (before.AvailableLayers == 0) return "no free layer slots";
+            var added = (await Keymap(new Zmk.Keymap.Request { AddLayer = new Zmk.Keymap.AddLayerRequest() })).AddLayer;
+            if (added.Ok == null) return $"add: {added.Err}";
+            var keymap = await ReadKeymap();
+            if (keymap.Layers.Count != before.Layers.Count + 1) return $"{keymap.Layers.Count} layers after add";
+            var removed = (await Keymap(new Zmk.Keymap.Request
+                { RemoveLayer = new Zmk.Keymap.RemoveLayerRequest { LayerIndex = added.Ok.Index } })).RemoveLayer;
+            if (removed.Ok == null) return $"remove: {removed.Err}";
+            await Discard();
+            keymap = await ReadKeymap();
+            return keymap.Layers.Count == before.Layers.Count && keymap.AvailableLayers == before.AvailableLayers
+                ? null : $"after discard: {keymap.Layers.Count} layers, {keymap.AvailableLayers} free";
+        });
+
+        if (await Unsaved())
+        {
+            Console.WriteLine("FAIL  unsaved changes left after the editing checks");
+            failures++;
+        }
+    }
 
     Console.WriteLine(failures == 0 ? "All checks passed." : $"{failures} check(s) failed.");
     return failures == 0 ? 0 : 1;

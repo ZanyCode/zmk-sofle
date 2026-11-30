@@ -1,6 +1,7 @@
 // What a key shows: turns a binding (behavior + parameters) into legends, using the behavior
 // catalogue from the keyboard and the characters of the active Windows layout (EurKEY, ...).
 
+import { zmkKeyInfo } from "./keycodes";
 import type { BehaviorDetails, Binding, KeyboardLayoutInfo } from "./types";
 
 export type LegendKind = "key" | "holdtap" | "layer" | "macro" | "device" | "media" | "mouse" | "trans" | "none";
@@ -54,12 +55,15 @@ const KEYPAD = new Set([0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x
 
 const CONSUMER_NAMES: Record<number, string> = {
   0xe2: "Mute", 0xe9: "Vol +", 0xea: "Vol −", 0xcd: "Play", 0xb5: "Next", 0xb6: "Prev", 0xb7: "Stop",
-  0x6f: "Bright +", 0x70: "Bright −", 0xb8: "Eject", 0x30: "Power",
+  0x6f: "Bright +", 0x70: "Bright −", 0xb8: "Eject", 0x30: "Power", 0x183: "Media app", 0x18a: "Mail",
+  0x192: "Calc", 0x194: "My PC", 0x221: "Search", 0x223: "Browser home", 0x224: "Back", 0x225: "Forward",
+  0x227: "Refresh", 0x22a: "Favorites",
 };
 
 /** Name of a HID usage as one key shows it, e.g. "A", "Enter", "Vol +". */
-function usageName(page: number, id: number, chars: KeyboardLayoutInfo | null): string {
-  if (page === 12) return CONSUMER_NAMES[id] ?? `Media ${id.toString(16)}`;
+export function usageName(page: number, id: number, chars: KeyboardLayoutInfo | null): string {
+  if (page === 12) return CONSUMER_NAMES[id] ?? zmkKeyInfo((12 << 16) | id)?.description.replace(/^Consumer (AL |AC )?/, "") ?? `Media ${id.toString(16)}`;
+  if (page !== 7) return zmkKeyInfo((page << 16) | id)?.description ?? `0x${id.toString(16)}`;
   const c = chars?.keys[String(id)];
   if (c && c.base) return isLetter(c) ? c.shift : c.base;
   return KEY_NAMES[id] ?? `0x${id.toString(16)}`;
@@ -86,7 +90,7 @@ function modsPrefix(mods: number): string {
 }
 
 /** Legend for a key code (the &kp parameter): character levels from the Windows layout. */
-function keyLegend(value: number, chars: KeyboardLayoutInfo | null): Omit<Legend, "kind" | "code" | "description"> {
+export function keyLegend(value: number, chars: KeyboardLayoutInfo | null): Omit<Legend, "kind" | "code" | "description"> {
   const { mods, page, id } = usageOf(value);
   if (page === 7 && mods && (mods & ~0x62) === 0) {
     // Shift and/or AltGr only: show the character it types.
@@ -124,7 +128,7 @@ function constantName(b: BehaviorDetails, param: number, which: "param1" | "para
   return undefined;
 }
 
-const DEVICE_TYPES = new Set([
+export const DEVICE_TYPES = new Set([
   "behavior-bluetooth", "behavior-outputs", "behavior-reset", "behavior-soft-off", "behavior-ext-power",
   "behavior-backlight", "behavior-rgb-underglow", "behavior-studio-unlock",
 ]);

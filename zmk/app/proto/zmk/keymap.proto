@@ -16,6 +16,7 @@ message Request {
         RemoveLayerRequest remove_layer = 10;
         RestoreLayerRequest restore_layer = 11;
         SetLayerPropsRequest set_layer_props = 12;
+        SetSensorBindingRequest set_sensor_binding = 13;
     }
 }
 
@@ -33,6 +34,7 @@ message Response {
         RemoveLayerResponse remove_layer = 10;
         RestoreLayerResponse restore_layer = 11;
         SetLayerPropsResponse set_layer_props = 12;
+        SetLayerBindingResponse set_sensor_binding = 13;
     }
 }
 
@@ -151,6 +153,14 @@ message SetLayerBindingRequest {
     BehaviorBinding binding = 3;
 }
 
+// Encoder bindings (local addition). A binding with behavior_id 0 falls through.
+message SetSensorBindingRequest {
+    uint32 layer_id = 1;
+    uint32 sensor_index = 2;
+
+    BehaviorBinding binding = 3;
+}
+
 message MoveLayerRequest {
     uint32 start_index = 1;
     uint32 dest_index = 2;
@@ -183,6 +193,8 @@ message Layer {
     uint32 id = 1;
     string name = 2;
     repeated BehaviorBinding bindings = 3;
+    // One per encoder (local addition); behavior_id 0: falls through to the layers below.
+    repeated BehaviorBinding sensor_bindings = 4;
 }
 
 message BehaviorBinding {

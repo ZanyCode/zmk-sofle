@@ -4,6 +4,7 @@
 
 import type { Host } from "./host";
 import eurkey from "./eurkey.json";
+import keymapFile from "../../../../config/eyelash_sofle.keymap?raw";
 import type {
   BehaviorDetails,
   DeviceInfo,
@@ -59,6 +60,16 @@ const BEHAVIORS: BehaviorDetails[] = [
     metadata: [{ param1: constants(["Clear All", "Next Profile", "Previous Profile", "Select Profile"]), param2: [] }] },
   { id: 18, label: "mt", type: "behavior-hold-tap", displayName: "Mod-Tap", metadata: [{ param1: [hid], param2: [hid] }] },
   { id: 19, label: "caps_word", type: "behavior-caps-word", displayName: "Caps Word", metadata: [] },
+  { id: 20, label: "inc_dec_kp", type: "behavior-sensor-rotate-var", displayName: "enc_key_press", metadata: [] },
+  { id: 21, label: "to", type: "behavior-to-layer", displayName: "To Layer", metadata: [{ param1: [layerParam], param2: [] }] },
+  { id: 22, label: "sl", type: "behavior-sticky-key", displayName: "Sticky Layer", metadata: [{ param1: [layerParam], param2: [] }] },
+  { id: 23, label: "lt", type: "behavior-hold-tap", displayName: "Layer-Tap", metadata: [{ param1: [layerParam], param2: [hid] }] },
+  { id: 24, label: "sk", type: "behavior-sticky-key", displayName: "Sticky Key", metadata: [{ param1: [hid], param2: [] }] },
+  { id: 25, label: "key_repeat", type: "behavior-key-repeat", displayName: "Key Repeat", metadata: [] },
+  { id: 26, label: "out", type: "behavior-outputs", displayName: "Output Selection",
+    metadata: [{ param1: constants(["Toggle Outputs", "USB Output", "BLE Output"]), param2: [] }] },
+  { id: 27, label: "gresc", type: "behavior-mod-morph", displayName: "Grave/Escape", metadata: [] },
+  { id: 28, label: "eszett", type: "behavior-macro", displayName: "ESZETT", metadata: [] },
 ];
 
 // ZMK key names used by config/eyelash_sofle.keymap -> HID usage (page 7 unless noted).
@@ -90,8 +101,11 @@ function bind(text: string) {
 
 const rows = (text: string) => text.trim().split(/\s*,\s*/).map(bind);
 
-const KEYMAP: Keymap = {
-  availableLayers: 3,
+const VOLUME = { behaviorId: 20, param1: (12 << 16) | 0xe9, param2: (12 << 16) | 0xea };
+const NO_SENSOR = { behaviorId: 0, param1: 0, param2: 0 };
+
+const STOCK: Keymap = {
+  availableLayers: 4,
   maxLayerNameLength: 20,
   layers: [
     { id: 0, name: "LAYER0", bindings: rows(`
@@ -99,31 +113,31 @@ const KEYMAP: Keymap = {
       kp CAPS, kp Q, kp W, kp E, kp R, kp T, kp DOWN, kp Y, kp U, kp I, kp O, kp P, kp BSLH,
       kp TAB, hm_l LGUI A, hm_l LALT S, hm_shift_l LSHFT D, hm_ctrl_l LCTRL F, kp G, kp LEFT, kp H, hm_r RCTRL J, hm_shift_r RSHFT K, hm_r LALT L, hm_r RGUI SEMI, kp APOS,
       kp ESC, kp Z, kp X, kp C, kp V, kp B, kp RIGHT, kp N, kp M, kp COMMA, kp DOT, kp FSLH, kp DEL,
-      kp C_MUTE, kp RALT, kp HOME, kp END, kp SPACE, mo 1, kp ENTER, mo 2, kp SPACE, kp ENTER, kp MINUS, kp EQUAL`) },
+      kp C_MUTE, kp RALT, kp HOME, kp END, kp SPACE, mo 1, kp ENTER, mo 2, kp SPACE, kp ENTER, kp MINUS, kp EQUAL`), sensorBindings: [VOLUME] },
     { id: 1, name: "layer1", bindings: rows(`
       kp F1, kp F2, kp F3, kp F4, kp F5, kp F6, kp F6, kp F7, kp F8, kp F9, kp F10, kp F11, kp F12,
       trans, kp GRAVE, kp F6, kp F6, kp F6, kp F6, kp F6, kp PG_UP, kp KP7, kp KP8, kp KP9, kp F11, uuml,
       trans, kp LGUI, kp LALT, kp LSHFT, kp LCTRL, kp F6, kp F6, kp LPAR, hm_r RCTRL KP4, hm_shift_r RSHFT KP5, hm_r RALT KP6, kp RGUI, auml,
       trans, rgb_ug RGB_OFF, rgb_ug RGB_ON, rgb_ug RGB_BAT, trans, rgb_ug RGB_SPI, kp F6, kp RPAR, kp KP1, kp KP2, kp KP3, kp F12, kp DEL,
-      kp C_MUTE, trans, trans, trans, trans, trans, kp F6, kp LBKT, kp RBKT, kp LBRC, kp KP0, kp RBRC`) },
+      kp C_MUTE, trans, trans, trans, trans, trans, kp F6, kp LBKT, kp RBKT, kp LBRC, kp KP0, kp RBRC`), sensorBindings: [NO_SENSOR] },
     { id: 2, name: "", bindings: rows(`
       kp TILDE, trans, trans, trans, trans, trans, kp F6, kp F6, kp F7, kp F8, kp F9, kp F10, trans,
       trans, trans, trans, kp UP, trans, trans, kp F6, trans, trans, kp F11, kp F12, kp UNDER, kp PLUS,
       trans, bat_text, kp LEFT, kp DOWN, kp RIGHT, trans, kp F6, trans, kp LCTRL, kp LSHFT, kp LALT, kp RGUI, kp RBKT,
       trans, trans, trans, trans, trans, trans, kp F6, trans, trans, trans, trans, trans, trans,
-      bat_text, trans, trans, trans, trans, trans, kp F6, trans, trans, trans, trans, trans`) },
+      bat_text, trans, trans, trans, trans, trans, kp F6, trans, trans, trans, trans, trans`), sensorBindings: [NO_SENSOR] },
     { id: 3, name: "gaming", bindings: rows(`
       kp GRAVE, kp N1, kp N2, kp N3, kp N4, kp N5, kp UP, kp N6, kp N7, kp N8, kp N9, kp N0, kp BSPC,
       kp TAB, kp Q, kp W, kp E, kp R, kp T, kp DOWN, kp Y, kp U, kp UP, kp O, kp P, kp BSLH,
       kp LSHFT, kp A, kp S, kp D, kp F, kp G, kp LEFT, kp H, kp LEFT, kp DOWN, kp RIGHT, kp COLON, kp APOS,
       kp ESC, kp Z, kp X, kp C, kp V, kp B, kp RIGHT, kp N, kp M, kp COMMA, kp DOT, kp FSLH, kp DEL,
-      kp C_MUTE, kp LCTRL, kp LGUI, kp LALT, kp SPACE, mo 1, kp ENTER, mo 2, kp SPACE, kp ENTER, kp MINUS, kp EQUAL`) },
+      kp C_MUTE, kp LCTRL, kp LGUI, kp LALT, kp SPACE, mo 1, kp ENTER, mo 2, kp SPACE, kp ENTER, kp MINUS, kp EQUAL`), sensorBindings: [VOLUME] },
     { id: 4, name: "system", bindings: rows(`
       bootloader, ble_dfu, trans, trans, trans, trans, trans, trans, trans, trans, trans, ble_dfu, bootloader,
       trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans,
       trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans,
       trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans,
-      trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans`) },
+      trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans, trans`), sensorBindings: [NO_SENSOR] },
   ],
 };
 
@@ -141,6 +155,92 @@ const SCRIPT: Step[] = [
   pos(59, false), pos(57, false), layers(0b1),
   pos(53, true), kc(0xe6, true), ...tap(27, 0x04), kc(0xe6, false), pos(53, false), ...tap(60, 0x2c), [900, { live: {} }],
 ];
+
+const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+const EMPTY = () => Array.from({ length: 64 }, () => bind("trans"));
+/** Free slots (status = "reserved" in the keymap file): ids 5 to 8. */
+const SLOTS = new Map([5, 6, 7, 8].map((id) => [id, { id, name: "", bindings: EMPTY(), sensorBindings: [NO_SENSOR] }]));
+
+/** Keymap requests against `state` (what the keyboard does now) and `saved` (its flash). */
+function createMockKeymap() {
+  let saved = { keymap: clone(STOCK), slots: clone([...SLOTS.values()]) };
+  let state = clone(saved);
+  let unsaved = false;
+  const all = () => [...state.keymap.layers, ...state.slots];
+  const byId = (id: number) => all().find((l) => l.id === id);
+
+  return (req: NonNullable<Request["keymap"]>): object | undefined => {
+    if (req.getKeymap) return { getKeymap: clone(state.keymap) };
+    if (req.checkUnsavedChanges) return { checkUnsavedChanges: unsaved };
+    if (req.setLayerBinding) {
+      const l = byId(req.setLayerBinding.layerId);
+      if (!l || !l.bindings[req.setLayerBinding.keyPosition]) return { setLayerBinding: "SET_LAYER_BINDING_RESP_INVALID_LOCATION" };
+      l.bindings[req.setLayerBinding.keyPosition] = clone(req.setLayerBinding.binding);
+      unsaved = true;
+      return { setLayerBinding: "SET_LAYER_BINDING_RESP_OK" };
+    }
+    if (req.setSensorBinding) {
+      const l = byId(req.setSensorBinding.layerId);
+      if (!l) return { setSensorBinding: "SET_LAYER_BINDING_RESP_INVALID_LOCATION" };
+      l.sensorBindings[req.setSensorBinding.sensorIndex] = clone(req.setSensorBinding.binding);
+      unsaved = true;
+      return { setSensorBinding: "SET_LAYER_BINDING_RESP_OK" };
+    }
+    if (req.setLayerProps) {
+      const l = byId(req.setLayerProps.layerId);
+      if (!l) return { setLayerProps: "SET_LAYER_PROPS_RESP_ERR_INVALID_ID" };
+      if (req.setLayerProps.name) l.name = req.setLayerProps.name;
+      unsaved = true;
+      return { setLayerProps: "SET_LAYER_PROPS_RESP_OK" };
+    }
+    if (req.addLayer) {
+      const layer = state.slots.shift();
+      if (!layer) return { addLayer: { err: "ADD_LAYER_ERR_NO_SPACE" } };
+      state.keymap.layers.push(layer);
+      state.keymap.availableLayers--;
+      unsaved = true;
+      return { addLayer: { ok: { index: state.keymap.layers.length - 1, layer: clone(layer) } } };
+    }
+    if (req.removeLayer) {
+      const [layer] = state.keymap.layers.splice(req.removeLayer.layerIndex, 1);
+      if (!layer) return { removeLayer: { err: "REMOVE_LAYER_ERR_INVALID_INDEX" } };
+      state.slots.unshift(layer);
+      state.keymap.availableLayers++;
+      unsaved = true;
+      return { removeLayer: { ok: {} } };
+    }
+    if (req.restoreLayer) {
+      const i = state.slots.findIndex((l) => l.id === req.restoreLayer!.layerId);
+      if (i < 0) return { restoreLayer: { err: "RESTORE_LAYER_ERR_INVALID_ID" } };
+      const [layer] = state.slots.splice(i, 1);
+      state.keymap.layers.splice(req.restoreLayer.atIndex, 0, layer);
+      state.keymap.availableLayers--;
+      unsaved = true;
+      return { restoreLayer: { ok: clone(layer) } };
+    }
+    if (req.moveLayer) {
+      const [layer] = state.keymap.layers.splice(req.moveLayer.startIndex, 1);
+      state.keymap.layers.splice(req.moveLayer.destIndex, 0, layer);
+      unsaved = true;
+      return { moveLayer: { ok: clone(state.keymap) } };
+    }
+    if (req.saveChanges) {
+      saved = clone(state);
+      unsaved = false;
+      return { saveChanges: { ok: true } };
+    }
+    if (req.discardChanges) {
+      state = clone(saved);
+      unsaved = false;
+      return { discardChanges: true };
+    }
+    return undefined;
+  };
+}
+
+/** Core reset: back to the stock keymap. */
+let resetKeymap = createMockKeymap();
+let mockKeymap = resetKeymap;
 
 export function createMockHost(): Host {
   const handlers = new Map<string, ((data: unknown) => void)[]>();
@@ -182,6 +282,11 @@ export function createMockHost(): Host {
     isMock: true,
     async call<T>(method: string, params?: unknown): Promise<T> {
       if (method === "keyboardLayout") return eurkey as KeyboardLayoutInfo as T;
+      if (method === "readKeymapFile") return { path: "config/eyelash_sofle.keymap (mock: the repo's file)", text: keymapFile } as T;
+      if (method === "writeKeymapFile") {
+        console.log((params as { text: string }).text);
+        return { path: "the browser console (mock)" } as T;
+      }
       await delay(method === "connect" ? 700 : 20);
       switch (method) {
         case "connect":
@@ -199,7 +304,15 @@ export function createMockHost(): Host {
           if (req.device?.getStatus) return { requestId: 0, device: { getStatus: status() } } as T;
           if (req.keymap?.getPhysicalLayouts)
             return { requestId: 0, keymap: { getPhysicalLayouts: { activeLayoutIndex: 0, layouts: [{ name: "Default", keys: physicalKeys() }] } } } as T;
-          if (req.keymap?.getKeymap) return { requestId: 0, keymap: { getKeymap: KEYMAP } } as T;
+          if (req.core?.resetSettings) {
+            resetKeymap = createMockKeymap();
+            mockKeymap = resetKeymap;
+            return { requestId: 0, core: { resetSettings: true } } as T;
+          }
+          if (req.keymap && !req.keymap.getPhysicalLayouts) {
+            const answer = mockKeymap(req.keymap);
+            if (answer) return { requestId: 0, keymap: answer } as T;
+          }
           if (req.behaviors?.listAllBehaviors) return { requestId: 0, behaviors: { listAllBehaviors: { behaviors: BEHAVIORS.map((b) => b.id) } } } as T;
           if (req.behaviors?.getBehaviorDetails)
             return { requestId: 0, behaviors: { getBehaviorDetails: BEHAVIORS.find((b) => b.id === req.behaviors!.getBehaviorDetails!.behaviorId) } } as T;

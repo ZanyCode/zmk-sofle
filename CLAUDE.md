@@ -29,6 +29,12 @@ To get a build onto the keyboard, run (nobody needs to touch the keyboard):
 .\scripts\update.ps1 -Half left      # keymap or app-protocol changes only touch the left half
 ```
 
+During development, use the Bluetooth path for both halves (`.\scripts\update.ps1 -ForceBluetooth`,
+also when the left half is plugged in), so it gets exercised. When a Bluetooth update fails,
+collect what there is (update and ble logs with their post-mortem, `sofle status`, the drive's
+CURRENT.UF2 if a half fell back to its USB bootloader) and hand it to the user for a separate
+session; only then recover (see below) and go on.
+
 Success ends with both halves' commits in green ("Checking the firmware versions"): each half
 reports the commit it was built from, compared with HEAD (first 12 hex digits; "-dirty" depends
 on line endings in the build container and means nothing).

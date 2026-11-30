@@ -66,6 +66,8 @@ export interface Layer {
   id: number;
   name: string;
   bindings: Binding[];
+  /** One per encoder; behaviorId 0 falls through to the layers below. */
+  sensorBindings: Binding[];
 }
 
 export interface Keymap {
@@ -109,10 +111,44 @@ export interface LiveNotification {
   battery?: { right: boolean; percent: number };
 }
 
+export interface KeymapRequest {
+  getKeymap?: boolean;
+  getPhysicalLayouts?: boolean;
+  setLayerBinding?: { layerId: number; keyPosition: number; binding: Binding };
+  setSensorBinding?: { layerId: number; sensorIndex: number; binding: Binding };
+  checkUnsavedChanges?: boolean;
+  saveChanges?: boolean;
+  discardChanges?: boolean;
+  moveLayer?: { startIndex: number; destIndex: number };
+  addLayer?: object;
+  removeLayer?: { layerIndex: number };
+  restoreLayer?: { layerId: number; atIndex: number };
+  setLayerProps?: { layerId: number; name: string };
+}
+
+/** "..._OK" when it worked, another enum name otherwise. */
+type Result<T> = { ok?: T; err?: string };
+
+export interface KeymapResponse {
+  getKeymap?: Keymap;
+  getPhysicalLayouts?: PhysicalLayouts;
+  setLayerBinding?: string;
+  setSensorBinding?: string;
+  checkUnsavedChanges?: boolean;
+  saveChanges?: Result<boolean>;
+  discardChanges?: boolean;
+  moveLayer?: Result<Keymap>;
+  addLayer?: Result<{ index: number; layer: Layer }>;
+  removeLayer?: Result<object>;
+  restoreLayer?: Result<Layer>;
+  setLayerProps?: string;
+}
+
 /** zmk.studio.Request without request_id (the host assigns it). */
 export interface Request {
+  core?: { resetSettings?: boolean };
   device?: { getInfo?: boolean; getStatus?: boolean };
-  keymap?: { getKeymap?: boolean; getPhysicalLayouts?: boolean };
+  keymap?: KeymapRequest;
   behaviors?: { listAllBehaviors?: boolean; getBehaviorDetails?: { behaviorId: number } };
   live?: { subscribe?: boolean };
 }
@@ -120,8 +156,9 @@ export interface Request {
 /** zmk.studio.RequestResponse. */
 export interface RequestResponse {
   requestId: number;
+  core?: { resetSettings?: boolean };
   device?: { getInfo?: DeviceInfo; getStatus?: DeviceStatus };
-  keymap?: { getKeymap?: Keymap; getPhysicalLayouts?: PhysicalLayouts };
+  keymap?: KeymapResponse;
   behaviors?: { listAllBehaviors?: { behaviors: number[] }; getBehaviorDetails?: BehaviorDetails };
   live?: { subscribe?: { activeLayers: number } };
 }
@@ -129,6 +166,13 @@ export interface RequestResponse {
 /** zmk.studio.Notification. */
 export interface Notification {
   live?: LiveNotification;
+  keymap?: { unsavedChangesStatusChanged?: boolean };
+}
+
+/** The keymap file in the repo, as the host reads it for Export. */
+export interface KeymapFile {
+  path: string;
+  text: string;
 }
 
 export type ConnectionPreference = "auto" | "usb" | "bluetooth";

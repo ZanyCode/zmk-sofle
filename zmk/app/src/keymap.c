@@ -87,6 +87,10 @@ KEYMAP_VAR(zmk_stock_keymap, const, 0)
 static char zmk_keymap_layer_names[ZMK_KEYMAP_LAYERS_LEN][CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN] = {
     ZMK_KEYMAP_LAYERS_FOREACH_SEP(LAYER_NAME, (, ))};
 
+// The names from the keymap file, restored by discard and reset.
+static const char *const zmk_stock_layer_names[ZMK_KEYMAP_LAYERS_LEN] = {
+    ZMK_KEYMAP_LAYERS_FOREACH_SEP(LAYER_NAME, (, ))};
+
 static uint32_t changed_layer_names = 0;
 
 #else
@@ -101,6 +105,15 @@ static const char *zmk_keymap_layer_names[ZMK_KEYMAP_LAYERS_LEN] = {
 static struct zmk_behavior_binding
     zmk_sensor_keymap[ZMK_KEYMAP_LAYERS_LEN][ZMK_KEYMAP_SENSORS_LEN] = {
         DT_INST_FOREACH_CHILD_SEP(0, SENSOR_LAYER, (, ))};
+
+#if IS_ENABLED(CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE)
+static const struct zmk_behavior_binding
+    zmk_stock_sensor_keymap[ZMK_KEYMAP_LAYERS_LEN][ZMK_KEYMAP_SENSORS_LEN] = {
+        DT_INST_FOREACH_CHILD_SEP(0, SENSOR_LAYER, (, ))};
+
+// Bit per sensor: changed since the last save.
+static uint8_t zmk_keymap_sensor_pending_changes[ZMK_KEYMAP_LAYERS_LEN];
+#endif
 
 #endif /* ZMK_KEYMAP_HAS_SENSORS */
 
@@ -328,6 +341,42 @@ int zmk_keymap_set_layer_binding_at_idx(zmk_keymap_layer_id_t layer_id, uint16_t
 }
 
 #endif // IS_ENABLED(CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE)
+
+uint8_t zmk_keymap_sensor_count(void) { return ZMK_KEYMAP_SENSORS_LEN; }
+
+const struct zmk_behavior_binding *zmk_keymap_get_sensor_binding(zmk_keymap_layer_id_t layer_id,
+                                                                 uint8_t sensor_index) {
+#if ZMK_KEYMAP_HAS_SENSORS
+    ASSERT_LAYER_VAL(layer_id, NULL)
+    if (sensor_index >= ZMK_KEYMAP_SENSORS_LEN) {
+        return NULL;
+    }
+    return &zmk_sensor_keymap[layer_id][sensor_index];
+#else
+    return NULL;
+#endif
+}
+
+int zmk_keymap_set_sensor_binding(zmk_keymap_layer_id_t layer_id, uint8_t sensor_index,
+                                  const struct zmk_behavior_binding binding) {
+#if ZMK_KEYMAP_HAS_SENSORS && IS_ENABLED(CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE)
+    ASSERT_LAYER_VAL(layer_id, -EINVAL)
+    if (sensor_index >= ZMK_KEYMAP_SENSORS_LEN) {
+        return -EINVAL;
+    }
+    struct zmk_behavior_binding *current = &zmk_sensor_keymap[layer_id][sensor_index];
+    if (current->behavior_dev == binding.behavior_dev && current->param1 == binding.param1 &&
+        current->param2 == binding.param2) {
+        return 0;
+    }
+    *current = binding;
+    WRITE_BIT(zmk_keymap_sensor_pending_changes[layer_id], sensor_index, 1);
+    return 0;
+#else
+    return -ENOTSUP;
+#endif
+}
+
 #if IS_ENABLED(CONFIG_ZMK_KEYMAP_LAYER_REORDERING)
 
 #if IS_ENABLED(CONFIG_ZMK_KEYMAP_SETTINGS_STORAGE)
@@ -473,7 +522,16 @@ struct zmk_behavior_binding_setting {
 } __packed;
 
 int zmk_keymap_check_unsaved_changes(void) {
+    if (changed_layer_names) {
+        return 1;
+    }
+
     for (int l = 0; l < ZMK_KEYMAP_LAYERS_LEN; l++) {
+#if ZMK_KEYMAP_HAS_SENSORS
+        if (zmk_keymap_sensor_pending_changes[l]) {
+            return 1;
+        }
+#endif
         uint8_t *pending = zmk_keymap_layer_pending_changes[l];
         for (int kp = 0; kp < ZMK_KEYMAP_LEN; kp++) {
             if (pending[kp / 8] & BIT(kp % 8)) {
@@ -494,6 +552,36 @@ int zmk_keymap_check_unsaved_changes(void) {
 #define LAYER_ORDER_SETTINGS_KEY "keymap/layer_order"
 #define LAYER_NAME_SETTINGS_KEY "keymap/l_n/%d"
 #define LAYER_BINDING_SETTINGS_KEY "keymap/l/%d/%d"
+#define SENSOR_BINDING_SETTINGS_KEY "keymap/s/%d/%d"
+
+#if ZMK_KEYMAP_HAS_SENSORS
+// A sensor binding without a behavior is saved as local id 0 (falls through).
+static int save_sensor_bindings(void) {
+    for (int l = 0; l < ZMK_KEYMAP_LAYERS_LEN; l++) {
+        for (int s = 0; s < ZMK_KEYMAP_SENSORS_LEN; s++) {
+            if (!(zmk_keymap_sensor_pending_changes[l] & BIT(s))) {
+                continue;
+            }
+            const struct zmk_behavior_binding *binding = &zmk_sensor_keymap[l][s];
+            struct zmk_behavior_binding_setting setting = {
+                .behavior_local_id =
+                    binding->behavior_dev ? zmk_behavior_get_local_id(binding->behavior_dev) : 0,
+                .param1 = binding->param1,
+                .param2 = binding->param2,
+            };
+            char setting_name[20];
+            sprintf(setting_name, SENSOR_BINDING_SETTINGS_KEY, l, s);
+            int ret = settings_save_one(setting_name, &setting, sizeof(setting));
+            if (ret < 0) {
+                LOG_ERR("Failed to save sensor binding %d on layer %d (%d)", s, l, ret);
+                return ret;
+            }
+            WRITE_BIT(zmk_keymap_sensor_pending_changes[l], s, 0);
+        }
+    }
+    return 0;
+}
+#endif
 
 static int save_bindings(void) {
     for (int l = 0; l < ZMK_KEYMAP_LAYERS_LEN; l++) {
@@ -576,6 +664,13 @@ int zmk_keymap_save_changes(void) {
         return ret;
     }
 
+#if ZMK_KEYMAP_HAS_SENSORS
+    ret = save_sensor_bindings();
+    if (ret < 0) {
+        return ret;
+    }
+#endif
+
 #if IS_ENABLED(CONFIG_ZMK_KEYMAP_LAYER_REORDERING)
     ret = save_layer_orders();
     if (ret < 0) {
@@ -598,6 +693,9 @@ static void load_stock_keymap_layer_ordering() {
     DT_INST_FOREACH_CHILD_STATUS_OKAY(0, KEYMAP_LAYER_ORDER_INIT)
     while (i < ZMK_KEYMAP_LAYERS_LEN) {
         keymap_layer_orders[i] = ZMK_KEYMAP_LAYER_ID_INVAL;
+        // Free (reserved) slots: the saved order must say so too, or a keymap with reserved
+        // layers always reports unsaved changes.
+        settings_layer_orders[i] = ZMK_KEYMAP_LAYER_ID_INVAL;
         i++;
     }
 }
@@ -608,6 +706,14 @@ static void reload_from_stock_keymap(void) {
         for (int k = 0; k < ZMK_KEYMAP_LEN; k++) {
             zmk_keymap[l][k] = zmk_stock_keymap[l][k];
         }
+        strlcpy(zmk_keymap_layer_names[l], zmk_stock_layer_names[l],
+                CONFIG_ZMK_KEYMAP_LAYER_NAME_MAX_LEN);
+#if ZMK_KEYMAP_HAS_SENSORS
+        for (int s = 0; s < ZMK_KEYMAP_SENSORS_LEN; s++) {
+            zmk_sensor_keymap[l][s] = zmk_stock_sensor_keymap[l][s];
+        }
+        zmk_keymap_sensor_pending_changes[l] = 0;
+#endif
     }
 }
 
@@ -655,7 +761,7 @@ static int keymap_track_changed_bindings(const char *key, size_t len, settings_r
 int zmk_keymap_reset_settings(void) {
     settings_delete(LAYER_ORDER_SETTINGS_KEY);
 
-    uint8_t zmk_keymap_layer_changes[ZMK_KEYMAP_LAYERS_LEN][PENDING_ARRAY_SIZE];
+    uint8_t zmk_keymap_layer_changes[ZMK_KEYMAP_LAYERS_LEN][PENDING_ARRAY_SIZE] = {0};
 
     settings_load_subtree_direct("keymap", keymap_track_changed_bindings,
                                  &zmk_keymap_layer_changes);
@@ -668,11 +774,6 @@ int zmk_keymap_reset_settings(void) {
         uint8_t *changes = zmk_keymap_layer_changes[l];
 
         for (int k = 0; k < ZMK_KEYMAP_LEN; k++) {
-            if (memcmp(&zmk_keymap[l][k], &zmk_stock_keymap[l][k],
-                       sizeof(struct zmk_behavior_binding_setting)) == 0) {
-                continue;
-            }
-
             if (changes[k / 8] & BIT(k % 8)) {
                 LOG_WRN("CLEAR %d on %d layer", k, l);
                 char setting_name[20];
@@ -682,9 +783,24 @@ int zmk_keymap_reset_settings(void) {
         }
     }
 
+#if ZMK_KEYMAP_HAS_SENSORS
+    for (int l = 0; l < ZMK_KEYMAP_LAYERS_LEN; l++) {
+        for (int s = 0; s < ZMK_KEYMAP_SENSORS_LEN; s++) {
+            char setting_name[20];
+            sprintf(setting_name, SENSOR_BINDING_SETTINGS_KEY, l, s);
+            settings_delete(setting_name);
+        }
+    }
+#endif
+
     load_stock_keymap_layer_ordering();
 
     reload_from_stock_keymap();
+
+    changed_layer_names = 0;
+    for (int l = 0; l < ZMK_KEYMAP_LAYERS_LEN; l++) {
+        memset(zmk_keymap_layer_pending_changes[l], 0, PENDING_ARRAY_SIZE);
+    }
 
     return 0;
 }
@@ -922,6 +1038,39 @@ static int keymap_handle_set(const char *name, size_t len, settings_read_cb read
             .param2 = binding_setting.param2,
         };
     }
+#if ZMK_KEYMAP_HAS_SENSORS
+    else if (settings_name_steq(name, "s", &next) && next) {
+        char *endptr;
+        uint8_t layer = strtoul(next, &endptr, 10);
+        if (*endptr != '/') {
+            return -EINVAL;
+        }
+        uint32_t sensor = strtoul(endptr + 1, &endptr, 10);
+        if (*endptr != '\0' || layer >= ZMK_KEYMAP_LAYERS_LEN ||
+            sensor >= ZMK_KEYMAP_SENSORS_LEN ||
+            len > sizeof(struct zmk_behavior_binding_setting)) {
+            LOG_WRN("Invalid sensor binding setting %s", name);
+            return -EINVAL;
+        }
+        struct zmk_behavior_binding_setting setting = {0};
+        int err = read_cb(cb_arg, &setting, len);
+        if (err <= 0) {
+            return err;
+        }
+        const char *dev =
+            setting.behavior_local_id
+                ? zmk_behavior_find_behavior_name_from_local_id(setting.behavior_local_id)
+                : NULL;
+        zmk_sensor_keymap[layer][sensor] = (struct zmk_behavior_binding){
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS_IN_BINDINGS)
+            .local_id = setting.behavior_local_id,
+#endif
+            .behavior_dev = dev,
+            .param1 = setting.param1,
+            .param2 = setting.param2,
+        };
+    }
+#endif
 #if IS_ENABLED(CONFIG_ZMK_KEYMAP_LAYER_REORDERING)
     else if (settings_name_steq(name, "layer_order", &next) && !next) {
         int err =
@@ -944,6 +1093,17 @@ static int keymap_handle_set(const char *name, size_t len, settings_read_cb read
 
 static int keymap_handle_commit(void) {
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_LOCAL_IDS_IN_BINDINGS)
+#if ZMK_KEYMAP_HAS_SENSORS
+    for (int l = 0; l < ZMK_KEYMAP_LAYERS_LEN; l++) {
+        for (int s = 0; s < ZMK_KEYMAP_SENSORS_LEN; s++) {
+            struct zmk_behavior_binding *binding = &zmk_sensor_keymap[l][s];
+            if (binding->local_id > 0 && !binding->behavior_dev) {
+                binding->behavior_dev =
+                    zmk_behavior_find_behavior_name_from_local_id(binding->local_id);
+            }
+        }
+    }
+#endif
     for (int l = 0; l < ZMK_KEYMAP_LAYERS_LEN; l++) {
         for (int p = 0; p < ZMK_KEYMAP_LEN; p++) {
             struct zmk_behavior_binding *binding = &zmk_keymap[l][p];

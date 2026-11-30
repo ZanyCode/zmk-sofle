@@ -34,6 +34,8 @@ class Keyboard {
   keymap = $state<Keymap | null>(null);
   behaviors = $state<Map<number, BehaviorDetails>>(new Map());
   loadingKeymap = $state(false);
+  /** The keyboard has keymap changes that are not saved to its flash yet. */
+  unsaved = $state(false);
 
   /** Characters of the active Windows layout. */
   chars = $state<KeyboardLayoutInfo | null>(null);
@@ -123,7 +125,10 @@ class Keyboard {
       }
       this.behaviors = behaviors;
 
-      this.keymap = (await this.rpc({ keymap: { getKeymap: true } })).keymap?.getKeymap ?? null;
+      const keymap = (await this.rpc({ keymap: { getKeymap: true } })).keymap?.getKeymap ?? null;
+      for (const layer of keymap?.layers ?? []) layer.sensorBindings ??= [];
+      this.keymap = keymap;
+      this.unsaved = !!(await this.rpc({ keymap: { checkUnsavedChanges: true } })).keymap?.checkUnsavedChanges;
     } finally {
       this.loadingKeymap = false;
     }
@@ -166,6 +171,7 @@ class Keyboard {
   }
 
   #onNotification(n: Notification) {
+    if (n.keymap?.unsavedChangesStatusChanged !== undefined) this.unsaved = n.keymap.unsavedChangesStatusChanged;
     const live = n.live;
     if (!live) return;
     if (live.position) {

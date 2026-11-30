@@ -66,7 +66,7 @@
         </div>
       {/if}
     </div>
-    <p class="note">Changes will apply instantly and be saved on the keyboard. Editing arrives step by step; this version shows everything live.</p>
+    <p class="note">Changes work on the keyboard at once; Save keeps them over a restart. The keymap is editable now; behaviors, combos and settings follow.</p>
   </div>
 </aside>
 

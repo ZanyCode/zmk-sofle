@@ -213,8 +213,14 @@ zmk_studio_Response get_behavior_details(const zmk_studio_Request *req) {
     resp.id = behavior_id;
     resp.display_name.funcs.encode = encode_behavior_name;
     resp.display_name.arg = zbm;
+    // The last label: ZMK's dtsi files put deprecated aliases first
+    // ("inc_dec_cp: inc_dec_kp: enc_key_press"), and Export writes this label.
+    const char *label = zbm->metadata.labels[0];
+    for (int i = 1; label && zbm->metadata.labels[i]; i++) {
+        label = zbm->metadata.labels[i];
+    }
     resp.label.funcs.encode = encode_string_arg;
-    resp.label.arg = (void *)zbm->metadata.labels[0];
+    resp.label.arg = (void *)label;
     resp.type.funcs.encode = encode_string_arg;
     resp.type.arg = (void *)zbm->metadata.type;
 

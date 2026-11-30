@@ -14,7 +14,9 @@ namespace SofleManager;
 ///   host -> web  { id, result } | { id, error } | { event, data }
 /// Methods: connect { preference: auto|usb|bluetooth } -> { description }; disconnect;
 /// rpc { request: zmk.studio.Request as protobuf JSON } -> zmk.studio.RequestResponse as JSON;
-/// keyboardLayout -> KeyboardLayoutInfo (characters of the active Windows layout by HID usage).
+/// keyboardLayout -> KeyboardLayoutInfo (characters of the active Windows layout by HID usage);
+/// readKeymapFile -> { path, text } (the repo's config/*.keymap, for Export);
+/// writeKeymapFile { text } -> { path } (writes that same file).
 /// Events: disconnected { reason }; notification (zmk.studio.Notification as JSON);
 /// keyboardLayoutChanged (KeyboardLayoutInfo).
 /// </summary>
@@ -46,6 +48,8 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
                 "disconnect" => await DisconnectAsync(),
                 "rpc" => await RpcAsync(parameters),
                 "keyboardLayout" => KeyboardLayoutJson(WindowsKeyboardLayout.Current()),
+                "readKeymapFile" => ReadKeymapFile(),
+                "writeKeymapFile" => WriteKeymapFile(parameters),
                 _ => throw new RpcException($"Unknown method '{method}'."),
             };
             Post(writer =>
@@ -112,6 +116,38 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
         var request = JsonParser.Default.Parse<Zmk.Studio.Request>(parameters.GetProperty("request").GetRawText());
         var response = await client.CallAsync(request);
         return Formatter.Format(response);
+    }
+
+    /// <summary>The keymap file of the repo the app runs from (found upwards from the app and the
+    /// working directory: a folder with build.yaml and config/*.keymap).</summary>
+    private static string FindKeymapFile()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+        {
+            for (var dir = new DirectoryInfo(start); dir != null; dir = dir.Parent)
+            {
+                var config = Path.Combine(dir.FullName, "config");
+                if (!File.Exists(Path.Combine(dir.FullName, "build.yaml")) || !Directory.Exists(config)) continue;
+                var files = Directory.GetFiles(config, "*.keymap");
+                var file = files.FirstOrDefault(f => Path.GetFileName(f) == "eyelash_sofle.keymap") ?? files.FirstOrDefault();
+                if (file != null) return file;
+            }
+        }
+        throw new RpcException("No keymap file found: the app must run from the zmk-sofle repo (config/*.keymap next to build.yaml).");
+    }
+
+    private static string ReadKeymapFile()
+    {
+        var path = FindKeymapFile();
+        return JsonSerializer.Serialize(new { path, text = File.ReadAllText(path) });
+    }
+
+    private static string WriteKeymapFile(JsonElement parameters)
+    {
+        var path = FindKeymapFile();
+        string text = parameters.GetProperty("text").GetString() ?? throw new RpcException("No text.");
+        File.WriteAllText(path, text, new UTF8Encoding(false));
+        return JsonSerializer.Serialize(new { path });
     }
 
     private static readonly JsonSerializerOptions CamelCase = new(JsonSerializerDefaults.Web);
