@@ -73,28 +73,37 @@ answers and advertises). How to read them: "Diagnosing a stalled upload" in
 docs/management-app-plan.md. Then, by symptom:
 - "could not be put into update mode" / "not connected": the keyboard sleeps or the right half
   is off. Ask the user to press a key (or switch the half on), then re-run.
-- A half that is on USB and failed (stall, or it did not start the new image): within about
-  30 s it shows a NICENANO drive (falls back to its USB bootloader). Copy its `.uf2` onto the
-  drive (`Copy-Item firmware\eyelash_sofle_studio_leftt.uf2 E:\`; the drive disappearing means
-  it is done, a copy error at the very end is normal), then check with `sofle info`.
-- A half on battery that failed stays in its bootloader, often not advertising. The user must
-  switch it off and on. If it then types normally, re-run update.ps1; if it stays dark it is
-  waiting for an update: `.\scripts\flash-ble.ps1 -Half <half> -InUpdateMode`, or USB.
+- A Bluetooth upload that lost its link or stalled is retried by the uploader (3 attempts, each
+  from scratch: "Attempt N failed ..., starting over"). Both halves run the zmk-sofle bootloader
+  (bootloader/README.md), which restarts in Bluetooth update mode when the link drops, also on
+  battery. If all attempts fail, the half waits in Bluetooth update mode: run
+  `.\scripts\flash-ble.ps1 -Half <half> -InUpdateMode` again.
+- A half on USB that shows a NICENANO drive (USB update failed, or it did not start the new
+  image): copy its `.uf2` onto the drive (`Copy-Item firmware\eyelash_sofle_studio_leftt.uf2 E:\`;
+  the drive disappearing means it is done, a copy error at the very end is normal), then check
+  with `sofle info`. A left half on USB with erased firmware that keeps advertising instead
+  (restarted in Bluetooth mode): upload over Bluetooth as above, or double-press reset for the
+  drive.
+- A dark half on battery: switch it off and on. Without valid firmware it then waits in
+  Bluetooth update mode (zmk-sofle bootloader): `flash-ble.ps1 -Half <half> -InUpdateMode`.
 - "wrong half": `%LOCALAPPDATA%\zmk-sofle\ble-halves.txt` maps each half's bootloader address.
 
-Known issues (details and numbers in the plan's Progress section, "Unattended firmware updates"):
-- The bootloader can go silent for over 2 s while erasing; on the default 15 ms link (2 s
-  supervision timeout) the link then dropped in about 1 of 5 left-half uploads. The uploader now
-  uses Windows' PowerOptimized preset (6 s timeout) during the erase: no drop in 7 uploads since.
-  A recurrence shows as "The Bluetooth link dropped N s into the erasing step".
-- Once (1 of 7), a left-half image that validated and was activated did not start: the half came
-  up in its USB bootloader with the image intact in flash. Cause unknown (bootloader valid flag,
-  or its double-reset detection). Investigate if it recurs: keep its logs and the drive's
-  CURRENT.UF2.
-- Upload speed varies between about 10 s and 20 s per half (receipt times in the ble log).
+Known issues (causes and numbers in bootloader/README.md):
+- The stock bootloader dropped the link during the erase (about 1 in 8), reset at the start of the
+  image (1M PHY), overran its buffers on a fast link, and could only be recovered by USB after a
+  drop. All four are fixed in the zmk-sofle bootloader (30 of 30 soak runs, no retry needed).
+  The erase takes 12-13 s now (no deliberate radio silence), the image 9-11 s.
+- Upload time can double (one packet per connection event, receipts >= 115 ms), most likely when
+  Windows shares its radio with another Bluetooth LE device in use (the mouse); not proven. The
+  uploader then asks Windows for a new slot ("Slow link ..."), at most twice.
+- Once (1 of 7, stock bootloader), a left-half image that validated and was activated did not
+  start: the half came up in its USB bootloader with the image intact in flash. Cause unknown.
+  Investigate if it recurs: keep its logs and the drive's CURRENT.UF2.
 
 Tools for an investigation: `update.ps1 -Repeat N` (soak test, stops at the first failure, with
-a summary), `update.ps1 -Half left -ForceBluetooth` (Bluetooth although the left half is on USB).
+a summary), `update.ps1 -Half left -ForceBluetooth` (Bluetooth although the left half is on USB),
+and the uploader's environment switches `ZMK_SOFLE_DFU_DROP_TEST=erasing|image` (simulated link
+loss), `ZMK_SOFLE_DFU_PROBE=1` (radio silence during the erase), `ZMK_SOFLE_DFU_NO_REANCHOR=1`.
 
 ## Flashing manually
 
@@ -108,12 +117,13 @@ Bluetooth, when update.ps1 cannot reach the keyboard or the firmware predates `u
 The user puts each half into Bluetooth update mode: hold both layer thumbs (right one first,
 otherwise the right thumb types "[" on layer 1), then press "1" (left half) or "0" (right half)
 on the system layer. The script finds the half, checks it is the expected one and uploads in
-about 10–20 s. Do this with the half's USB cable out.
+about 20–25 s. The right half's USB cable must be out; the left half may be plugged in.
 
 USB (`.\scripts\flash.ps1`, double-press reset or the "`" / Backspace corner keys on the system
 layer) is the fallback: for a half that does not boot, the settings reset (`-Half reset`), or a
-bootloader update (copy `update-nice_nano_bootloader-<ver>_nosd.uf2` from the
-Adafruit_nRF52_Bootloader releases onto the NICENANO drive, then flash the firmware again).
+bootloader update: `.\scripts\build-bootloader.ps1`, then copy
+`firmware\bootloader\update-nice_nano_bootloader-<ver>_nosd.uf2` onto the NICENANO drive (the
+firmware stays; how to check the version: bootloader/README.md).
 flash.ps1 refuses to start while a drive is already there; then copy the `.uf2` by hand.
 
 ## How the Bluetooth update works, in case it needs changing
@@ -124,8 +134,14 @@ flash.ps1 refuses to start while a drive is already there; then copy the `.uf2` 
   command finds `&ble_dfu` and `&bootloader` by devicetree (magic / bootloader flag), not by name.
 - `scripts/BleDfu.cs` is the uploader, compiled on first use by flash-ble.ps1 with the .NET
   Framework `csc.exe` that ships with Windows (C# 5, only System32 `.winmd` references, nothing
-  downloaded). It uses the Windows Bluetooth stack directly, and fails at the first disconnect
-  (the bootloader's update session is gone then, although Windows reconnects by itself).
+  downloaded). It uses the Windows Bluetooth stack directly. An attempt fails at the first
+  disconnect (the bootloader's update session is gone then, although Windows reconnects by
+  itself); the uploader then releases every GATT object (otherwise Windows keeps the link and the
+  bootloader never notices), waits for the half to advertise again and starts over.
+- The bootloader is ours: Adafruit 0.11.0 plus `bootloader/sofle-ble-dfu-recovery.patch`, built
+  by `scripts/build-bootloader.ps1` with upstream's compiler. Its README lists what each change
+  fixes and what was tried and ruled out; read it before changing the erase, the link or the
+  receipts.
 - Link parameters: Windows offers only presets (Balanced 30–60 ms / 4 s, ThroughputOptimized
   15 ms / 2 s, PowerOptimized 90–180 ms / 6 s); `RequestLink` switches and waits until the
   timeout is in effect.
@@ -133,7 +149,7 @@ flash.ps1 refuses to start while a drive is already there; then copy the `.uf2` 
   receipt. On older bootloaders the uploader falls back to 20-byte packets (about 4 KB/s); it
   reads the version from the bootloader's Device Information service. The limits come from the
   bootloader source; see the comment at `ImagePacketSize` in BleDfu.cs before tuning packet size
-  or receipts (too many packets per receipt stalls the upload).
+  or receipts (more than 8 packets per receipt can overflow the bootloader's 16 buffers).
 - flash-ble.ps1 runs the uploader with `$ErrorActionPreference = "Continue"`: with "Stop",
   Windows PowerShell 5.1 kills a native program at its first stderr line when output is
   redirected.

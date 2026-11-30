@@ -3,3 +3,6 @@
 
 # ZMK sources: keep upstream LF line endings in the working copy.
 /zmk/** text=auto eol=lf
+
+# Patch against upstream files with mixed line endings: keep its bytes exactly.
+/bootloader/*.patch -text

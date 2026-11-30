@@ -28,7 +28,7 @@ update several times in a row, to reproduce a rare stall; it stops at the first 
 .\scripts\update.ps1                # right half, then left half
 .\scripts\update.ps1 -Half left     # keymap changes only need the left half
 .\scripts\update.ps1 -Repeat 10     # soak test: ten updates in a row, with a summary
-.\scripts\update.ps1 -Half left -ForceBluetooth   # reproduce the stall on USB (see the logs)
+.\scripts\update.ps1 -Half left -ForceBluetooth   # the Bluetooth path although the left half is on USB
 #>
 param(
     [ValidateSet("both", "left", "right")]
@@ -36,8 +36,7 @@ param(
     # Runs of the whole update, one after the other (a soak test); stops at the first failure.
     [ValidateRange(1, 1000)]
     [int]$Repeat = 1,
-    # Bluetooth even for a left half on USB: reproduces the stall seen there (diagnosis only;
-    # the half then hangs in its bootloader until it is reset or unplugged).
+    # Bluetooth even for a left half on USB (development and soak tests; see bootloader\README.md).
     [switch]$ForceBluetooth,
     # How long to wait for the NICENANO drive after a USB reset.
     [int]$DriveWaitSeconds = 30,

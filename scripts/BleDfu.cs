@@ -21,6 +21,11 @@
 // a post-mortem: link state, answers arriving late, whether the bootloader still answers a
 // plain GATT read, and whether it advertises again after the disconnect. See "Diagnosing a
 // stalled upload" in docs/management-app-plan.md.
+//
+// A failed upload is retried from scratch (MaxAttempts) where the bootloader allows it: the
+// zmk-sofle bootloader restarts in Bluetooth update mode when the link drops. Environment
+// switches for tests: ZMK_SOFLE_DFU_DROP_TEST, ZMK_SOFLE_DFU_PROBE, ZMK_SOFLE_DFU_NO_REANCHOR
+// (see DropTest, ProbeTarget, SlowLink, and bootloader/README.md).
 
 using System;
 using System.Collections.Concurrent;
@@ -55,9 +60,10 @@ public static class BleDfu {
     //   Longer write commands are dropped by the SoftDevice without any error, so the upload
     //   stalls waiting for the first receipt. From 0.10.0 it takes up to 244 bytes (MTU 247).
     // - Each packet waits in one of HCI_RX_BUF_QUEUE_SIZE buffers (8 up to 0.9.x, 16 from
-    //   0.10.0) until it is in flash. The bootloader confirms a batch once it has queued it,
-    //   not once it is written, so a batch may still be in those buffers when the next one
-    //   arrives: at most half the buffers per batch can never overflow them.
+    //   0.10.0) until it is in flash. Upstream confirms a batch once it has *received* it, so on
+    //   a link faster than the flash the buffers overflow ("operation failed"); the zmk-sofle
+    //   bootloader (bootloader/README.md) confirms once the batch is written, and then at most
+    //   half the buffers per batch can never overflow them.
     // 0 = automatic from the bootloader version (Device Information, firmware revision):
     // 0.10.0+: the largest packet the link allows, 8 per receipt; older: 20 bytes, 40 per
     // receipt (20-byte writes are quick enough that this never overflowed in practice).
@@ -84,6 +90,24 @@ public static class BleDfu {
     // gone then (Windows reconnects by itself, but to a bootloader that no longer expects us),
     // so waiting for an answer is pointless.
     static readonly byte[] LinkLost = new byte[0];
+
+    // Retries after a failed upload (lost link, stall, rejected step): the half is looked for
+    // again by its address and the update starts over. Safe only where the bootloader comes back
+    // in a clean state: always before the START command (nothing erased yet), and after it only
+    // with the zmk-sofle bootloader (bootloader/README.md), which restarts in Bluetooth update
+    // mode when the link drops. The stock bootloader cannot recover then: after the erase it
+    // resets into USB-only update mode.
+    const int MaxAttempts = 3;
+    const int RetryScanSeconds = 30;
+    const string RecoveringBootloaderMarker = "sofle";
+    static string bootloaderVersion = "";
+    static bool startSent;
+    // Bumped per attempt; Bluetooth event handlers of an earlier attempt ignore themselves.
+    static int attemptNumber;
+
+    class RetryUpload : Exception {
+        public RetryUpload(string message) : base(message) { }
+    }
 
     static void SetPhase(string name) {
         phase = name;
@@ -133,19 +157,30 @@ public static class BleDfu {
             Trace("image " + image.Length + " bytes, init packet " + init.Length + " bytes");
             LogAdapter();
 
-            ulong address;
+            ulong address = 0;
             BluetoothAddressType addressType;
-            SetPhase("scanning");
-            if (!Scan(scanSeconds, out address, out addressType)) {
-                SayError("No keyboard half in Bluetooth update mode found within " + scanSeconds + " s.");
-                return 1;
+            for (int attempt = 1; ; attempt++) {
+                SetPhase("scanning");
+                if (attempt == 1) {
+                    if (!Scan(scanSeconds, 0, out address, out addressType)) {
+                        SayError("No keyboard half in Bluetooth update mode found within " + scanSeconds + " s.");
+                        return 1;
+                    }
+                    if (half.Length > 0 && !IsExpectedHalf(address, half, halvesFile)) {
+                        return 3;
+                    }
+                } else if (!Scan(RetryScanSeconds, address, out address, out addressType)) {
+                    SayError("The half did not come back in Bluetooth update mode within " + RetryScanSeconds + " s.");
+                    return 1;
+                }
+                try {
+                    Upload(address, addressType, image, init, attempt < MaxAttempts);
+                    SetPhase("done");
+                    return 0;
+                } catch (RetryUpload e) {
+                    Say("Attempt " + attempt + " failed (" + e.Message + "), starting over (" + (attempt + 1) + " of " + MaxAttempts + ") ...");
+                }
             }
-            if (half.Length > 0 && !IsExpectedHalf(address, half, halvesFile)) {
-                return 3;
-            }
-            Upload(address, addressType, image, init);
-            SetPhase("done");
-            return 0;
         } catch (Exception e) {
             Exception inner = e is AggregateException ? e.InnerException : e;
             SayError("Failed: " + inner.Message);
@@ -213,9 +248,10 @@ public static class BleDfu {
         }
     }
 
-    // Finds the strongest device advertising the DFU service (the bootloader calls itself "AdaDFU").
-    static bool Scan(int seconds, out ulong address, out BluetoothAddressType addressType) {
-        Say("Looking for a half in Bluetooth update mode ...");
+    // Finds the strongest device advertising the DFU service (the bootloader calls itself "AdaDFU");
+    // with only != 0 just that address (a retry: the same half again).
+    static bool Scan(int seconds, ulong only, out ulong address, out BluetoothAddressType addressType) {
+        Say(only == 0 ? "Looking for a half in Bluetooth update mode ..." : "Waiting for " + FormatAddress(only) + " to advertise again ...");
         object gate = new object();
         bool found = false;
         ulong bestAddress = 0;
@@ -230,7 +266,7 @@ public static class BleDfu {
         watcher.Received += (s, e) => {
             string name = e.Advertisement.LocalName ?? "";
             bool isDfu = e.Advertisement.ServiceUuids.Contains(DfuService) || name.IndexOf("DFU", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (!isDfu) {
+            if (!isDfu || (only != 0 && e.BluetoothAddress != only)) {
                 return;
             }
             lock (gate) {
@@ -278,13 +314,29 @@ public static class BleDfu {
         return string.Join(":", Enumerable.Range(0, 6).Select(i => hex.Substring(i * 2, 2)));
     }
 
-    static void Upload(ulong address, BluetoothAddressType addressType, byte[] image, byte[] init) {
+    static void Upload(ulong address, BluetoothAddressType addressType, byte[] image, byte[] init, bool mayRetry) {
+        // Fresh state for this attempt (see MaxAttempts).
+        int attempt = Interlocked.Increment(ref attemptNumber);
+        byte[] stale;
+        while (notifications.TryTake(out stale)) { }
+        linkLostAt = -1;
+        lastNotificationAt = -1;
+        sentBytes = confirmedBytes = notificationCount = 0;
+        startSent = false;
+        bootloaderVersion = "";
+        if (attempt > 1) {
+            Trace("attempt " + attempt);
+        }
+
         SetPhase("connecting");
         BluetoothLEDevice device = Await(BluetoothLEDevice.FromBluetoothAddressAsync(address, addressType), "opening the device");
         if (device == null) {
             throw new Exception("Could not open the Bluetooth device.");
         }
         device.ConnectionStatusChanged += (d, o) => {
+            if (attempt != attemptNumber) {
+                return;
+            }
             Trace("event: connection " + d.ConnectionStatus + " (phase " + phase + ")");
             // Before the DFU starts a drop is harmless; at "activate" the bootloader resets on purpose.
             if (d.ConnectionStatus == BluetoothConnectionStatus.Disconnected && linkLostAt < 0 &&
@@ -293,11 +345,15 @@ public static class BleDfu {
                 notifications.Add(LinkLost);
             }
         };
-        device.ConnectionParametersChanged += (d, o) => Trace("event: link parameters changed: " + LinkState(d));
-        device.ConnectionPhyChanged += (d, o) => Trace("event: PHY changed: " + LinkState(d));
+        device.ConnectionParametersChanged += (d, o) => { if (attempt == attemptNumber) Trace("event: link parameters changed: " + LinkState(d)); };
+        device.ConnectionPhyChanged += (d, o) => { if (attempt == attemptNumber) Trace("event: PHY changed: " + LinkState(d)); };
         // The link parameters this process asks Windows for (see RequestLink).
         IDisposable linkRequest = null;
         GattSession session = null;
+        // Every GATT service object keeps Windows' link to the half open, even after the session
+        // and the device are disposed: all are released in "finally", so that letting go (on a
+        // retry) really disconnects and the zmk-sofle bootloader restarts.
+        List<GattDeviceService> openServices = new List<GattDeviceService>();
         double started = clock.Elapsed.TotalSeconds;
         try {
             session = Await(GattSession.FromDeviceIdAsync(device.BluetoothDeviceId), "opening a GATT session");
@@ -306,9 +362,10 @@ public static class BleDfu {
             session.MaintainConnection = true;
 
             GattDeviceServicesResult services = null;
-            for (int attempt = 1; attempt <= 3; attempt++) {
+            for (int lookup = 1; lookup <= 3; lookup++) {
                 services = Await(device.GetGattServicesForUuidAsync(DfuService, BluetoothCacheMode.Uncached), "connecting");
-                Trace("DFU service lookup " + attempt + ": " + services.Status + ", " + services.Services.Count + " found");
+                Trace("DFU service lookup " + lookup + ": " + services.Status + ", " + services.Services.Count + " found");
+                openServices.AddRange(services.Services);
                 if (services.Status == GattCommunicationStatus.Success && services.Services.Count > 0) {
                     break;
                 }
@@ -318,13 +375,16 @@ public static class BleDfu {
                 throw new Exception("Connected, but the DFU service was not found (" + services.Status + ").");
             }
             GattDeviceService service = services.Services[0];
-            string bootloaderVersion = ReadBootloaderVersion(device, 30000);
+            bootloaderVersion = ReadBootloaderVersion(device, 30000);
             bool bigPackets = VersionAtLeast(bootloaderVersion, 0, 10);
             Say("Bootloader " + (bootloaderVersion.Length > 0 ? bootloaderVersion : "version unknown"));
             controlPoint = GetCharacteristic(service, ControlPointUuid);
             packet = GetCharacteristic(service, PacketUuid);
 
             controlPoint.ValueChanged += (s, e) => {
+                if (attempt != attemptNumber) {
+                    return;
+                }
                 byte[] value = ToBytes(e.CharacteristicValue);
                 lastNotificationAt = clock.Elapsed.TotalSeconds;
                 Interlocked.Increment(ref notificationCount);
@@ -340,20 +400,38 @@ public static class BleDfu {
             Trace("connected in " + Seconds(started) + ", " + LinkState(device) + ", max PDU " + session.MaxPduSize);
 
             // 1. Start: image type, then the sizes of SoftDevice, bootloader and application.
-            // The bootloader can go silent for over 2 s while it erases, longer than the 2 s
-            // supervision timeout of the default 15 ms link: the link drops and the update is lost
-            // (seen in about 1 of 7 uploads of the left half). PowerOptimized has 6 s; nothing is
-            // sent during the erase, so its long interval costs nothing.
+            // The stock bootloader skips connection events while it erases (local connection
+            // latency, up to half the supervision timeout at a time; bootloader/README.md), and
+            // links dropped during the erase. PowerOptimized has the longest timeout (6 s) and the
+            // fastest erase (the long interval leaves the flash more time); nothing is sent
+            // during the erase, so its long interval costs nothing.
             SetPhase("slow link");
             linkRequest = RequestLink(device, linkRequest, "PowerOptimized", BluetoothLEPreferredConnectionParameters.PowerOptimized, 6000);
             SetPhase("erasing");
+            startSent = true;
             WriteControl(OpStartDfu, ImageTypeApplication);
             byte[] sizes = new byte[12];
             BitConverter.GetBytes((uint)image.Length).CopyTo(sizes, 8);
             WritePacket(sizes);
             Say("Erasing ...");
             double erasing = clock.Elapsed.TotalSeconds;
-            ExpectResponse(OpStartDfu, 90000);
+            GattCharacteristic probeTarget = ProbeTarget(device, openServices);
+            ManualResetEventSlim eraseDone = new ManualResetEventSlim(false);
+            Thread probe = null;
+            if (probeTarget != null) {
+                probe = new Thread(() => ProbeLoop(probeTarget, eraseDone, attempt));
+                probe.IsBackground = true;
+                probe.Start();
+            }
+            try {
+                DropTest("erasing", attempt);
+                ExpectResponse(OpStartDfu, 90000);
+            } finally {
+                eraseDone.Set();
+                if (probe != null) {
+                    probe.Join(12000);
+                }
+            }
             Say("Erased in " + (int)(clock.Elapsed.TotalSeconds - erasing) + " s.");
 
             // 2. Init packet (device type, CRC of the image, ...).
@@ -385,6 +463,7 @@ public static class BleDfu {
             int lastPercent = -1;
             int offset = 0;
             int batch = 0;
+            int reanchors = 0, lastReanchor = 0;
             List<double> receiptMs = new List<double>();
             while (offset < image.Length) {
                 double batchStarted = clock.Elapsed.TotalSeconds;
@@ -406,9 +485,19 @@ public static class BleDfu {
                     receiptMs.Add(ms);
                     Trace(string.Format("batch {0}: {1} bytes sent, writes {2:0} ms, receipt {3:0} ms", batch, offset,
                                         (written - batchStarted) * 1000, ms));
+                    if (SlowLink(receiptMs, batch, ref reanchors, ref lastReanchor)) {
+                        // See SlowLink: a connection update gives the link a new place in
+                        // Windows' radio schedule. Nothing is in flight between batches.
+                        Say("Slow link (one packet per connection event), asking Windows for a new slot ...");
+                        linkRequest = RequestLink(device, linkRequest, "Balanced", BluetoothLEPreferredConnectionParameters.Balanced, 6000);
+                        linkRequest = RequestLink(device, linkRequest, "ThroughputOptimized", BluetoothLEPreferredConnectionParameters.ThroughputOptimized, 6000);
+                    }
                 } else {
                     Trace(string.Format("batch {0}: {1} bytes sent, writes {2:0} ms, no receipt (last batch)", batch, offset,
                                         (written - batchStarted) * 1000));
+                }
+                if (offset >= image.Length / 2 && offset - writes.Count * chunk < image.Length / 2) {
+                    DropTest("image", attempt);
                 }
                 int percent = (int)(100L * offset / image.Length);
                 if (percent / 5 != lastPercent / 5) {
@@ -444,11 +533,27 @@ public static class BleDfu {
         } catch (Exception e) {
             Exception inner = e is AggregateException ? e.InnerException : e;
             Trace("FAILED in phase " + phase + ": " + inner.Message);
+            bool recovers = bootloaderVersion.IndexOf(RecoveringBootloaderMarker, StringComparison.OrdinalIgnoreCase) >= 0;
+            if (mayRetry && (!startSent || recovers)) {
+                Trace("post-mortem: " + sentBytes + " bytes sent, " + confirmedBytes + " confirmed, " + notificationCount +
+                      " notifications, link " + (linkLostAt < 0 ? "not lost" : "lost " + Seconds(linkLostAt) + " ago") +
+                      "; retrying: " + (startSent ? "this bootloader restarts in update mode when we let go" : "the update had not started"));
+                throw new RetryUpload(inner.Message);
+            }
             PostMortem(ref device, ref session, address);
+            if (startSent && !recovers) {
+                throw new Exception(inner.Message + " The stock bootloader (" + (bootloaderVersion.Length > 0 ? bootloaderVersion : "version unknown") +
+                                    ") cannot restart the update over Bluetooth after this; install the zmk-sofle bootloader (bootloader/README.md).", inner);
+            }
             throw;
         } finally {
             if (linkRequest != null) {
                 linkRequest.Dispose();
+            }
+            controlPoint = null;
+            packet = null;
+            foreach (GattDeviceService s in openServices) {
+                try { s.Dispose(); } catch (Exception) { }
             }
             if (session != null) {
                 session.Dispose();
@@ -456,7 +561,97 @@ public static class BleDfu {
             if (device != null) {
                 device.Dispose();
             }
+            // Characteristics and buffers are COM objects too: release them now, not at exit.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
         }
+    }
+
+    // Upload speed is bimodal (bootloader/README.md): when Windows shares its radio with another
+    // Bluetooth LE device (a mouse), some connections get a slot of about one packet per
+    // connection event for good: every receipt of 8 packets then takes 8-9 events (>= 115 ms on
+    // the 15 ms link) instead of 20-70 ms, and the upload twice as long. Where the link sits in
+    // Windows' schedule is decided at a connection update, so on that pattern (the last 4 receipts
+    // all >= 100 ms) the uploader asks for a different preset and back, at most twice per upload.
+    // ZMK_SOFLE_DFU_NO_REANCHOR=1 turns this off (for comparison).
+    static bool SlowLink(List<double> receiptMs, int batch, ref int reanchors, ref int lastReanchor) {
+        if (reanchors >= 2 || batch - lastReanchor < 4 || receiptMs.Count < 4 ||
+            Environment.GetEnvironmentVariable("ZMK_SOFLE_DFU_NO_REANCHOR") == "1") {
+            return false;
+        }
+        if (receiptMs.Skip(receiptMs.Count - 4).Min() < 100) {
+            return false;
+        }
+        reanchors++;
+        lastReanchor = batch;
+        Trace(string.Format("slow link at batch {0}: last 4 receipts {1} ms", batch,
+                            string.Join(", ", receiptMs.Skip(receiptMs.Count - 4).Select(r => r.ToString("0")))));
+        return true;
+    }
+
+    // Diagnosis of the erase (ZMK_SOFLE_DFU_PROBE=1): during the erase, reads the bootloader's
+    // firmware revision every 500 ms and logs how long each answer takes. The SoftDevice answers
+    // reads by itself, so the times show how long the half does not listen (the bootloader's
+    // local connection latency, see bootloader/README.md), not how busy its DFU code is.
+    static GattCharacteristic ProbeTarget(BluetoothLEDevice device, List<GattDeviceService> openServices) {
+        if (Environment.GetEnvironmentVariable("ZMK_SOFLE_DFU_PROBE") != "1") {
+            return null;
+        }
+        try {
+            GattDeviceServicesResult dis = Await(device.GetGattServicesForUuidAsync(DeviceInformationService, BluetoothCacheMode.Uncached), "probe setup", 5000);
+            openServices.AddRange(dis.Services);
+            if (dis.Status != GattCommunicationStatus.Success || dis.Services.Count == 0) {
+                return null;
+            }
+            GattCharacteristicsResult chars = Await(dis.Services[0].GetCharacteristicsForUuidAsync(FirmwareRevisionUuid, BluetoothCacheMode.Uncached), "probe setup", 5000);
+            return chars.Status == GattCommunicationStatus.Success && chars.Characteristics.Count > 0 ? chars.Characteristics[0] : null;
+        } catch (Exception e) {
+            Trace("probe: not available (" + e.Message + ")");
+            return null;
+        }
+    }
+
+    static void ProbeLoop(GattCharacteristic target, ManualResetEventSlim done, int attempt) {
+        List<double> times = new List<double>();
+        int failed = 0;
+        while (!done.IsSet && attempt == attemptNumber) {
+            double started = clock.Elapsed.TotalSeconds;
+            try {
+                GattReadResult read = Await(target.ReadValueAsync(BluetoothCacheMode.Uncached), "probe read", 10000);
+                double ms = (clock.Elapsed.TotalSeconds - started) * 1000;
+                if (read.Status == GattCommunicationStatus.Success) {
+                    times.Add(ms);
+                    Trace(string.Format("probe: read answered in {0:0} ms", ms));
+                } else {
+                    failed++;
+                    Trace(string.Format("probe: read {0} after {1:0} ms", read.Status, ms));
+                }
+            } catch (Exception e) {
+                failed++;
+                Trace(string.Format("probe: read failed after {0:0} ms: {1}", (clock.Elapsed.TotalSeconds - started) * 1000, e.Message));
+            }
+            done.Wait(500);
+        }
+        if (times.Count > 0) {
+            Trace(string.Format("probe summary: {0} reads, min {1:0} ms, average {2:0} ms, max {3:0} ms, {4} failed",
+                                times.Count, times.Min(), times.Average(), times.Max(), failed));
+        } else {
+            Trace("probe summary: no read answered, " + failed + " failed");
+        }
+    }
+
+    // Test of the recovery (see MaxAttempts): with ZMK_SOFLE_DFU_DROP_TEST set to "erasing" (2 s into
+    // the erase) or "image" (half way through the image), the first attempt fails there and lets
+    // go of the link, as if it had dropped. The bootloader sees a disconnect either way.
+    static void DropTest(string where, int attempt) {
+        if (attempt != 1 || Environment.GetEnvironmentVariable("ZMK_SOFLE_DFU_DROP_TEST") != where) {
+            return;
+        }
+        if (where == "erasing") {
+            Thread.Sleep(2000);
+        }
+        throw new Exception("Test: letting go of the link in the " + where + " step (ZMK_SOFLE_DFU_DROP_TEST).");
     }
 
     // After a failure: what state is the link in, does the bootloader still answer, does it
@@ -612,8 +807,9 @@ public static class BleDfu {
     // Firmware revision string of the bootloader's Device Information service, e.g. "0.6.0 ...";
     // "" if it cannot be read.
     static string ReadBootloaderVersion(BluetoothLEDevice device, int timeoutMs) {
+        GattDeviceServicesResult dis = null;
         try {
-            GattDeviceServicesResult dis = Await(device.GetGattServicesForUuidAsync(DeviceInformationService, BluetoothCacheMode.Uncached), "reading device information", timeoutMs);
+            dis = Await(device.GetGattServicesForUuidAsync(DeviceInformationService, BluetoothCacheMode.Uncached), "reading device information", timeoutMs);
             if (dis.Status != GattCommunicationStatus.Success || dis.Services.Count == 0) {
                 return "";
             }
@@ -629,6 +825,13 @@ public static class BleDfu {
         } catch (Exception e) {
             Trace("bootloader version read: " + e.Message);
             return "";
+        } finally {
+            // Would keep the link open (see openServices in Upload).
+            if (dis != null) {
+                foreach (GattDeviceService s in dis.Services) {
+                    try { s.Dispose(); } catch (Exception) { }
+                }
+            }
         }
     }
 

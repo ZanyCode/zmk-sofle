@@ -131,6 +131,27 @@ processors.
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
 
+### Reliable Bluetooth updates: own bootloader (done 2026-11-30, side session)
+
+Both halves run the zmk-sofle bootloader `0.11.0-sofle7` (`bootloader/`: Adafruit 0.11.0 + a
+patch, built by `scripts/build-bootloader.ps1`; causes, numbers and what was ruled out in
+`bootloader/README.md`). Found in the upstream source and with a read probe during the erase:
+- The link drops during the erase came from upstream's `SPEEDUP_FLASH_WRITES`: the bootloader
+  skips connection events for up to 2.9 s at a time while erasing. Off now: no drop in ~40
+  erases (before about 1 in 8); the erase takes 12-13 s instead of 6 s.
+- After a drop upstream reset into USB-only DFU with the application erased (dark on battery).
+  Now it restarts in Bluetooth update mode, and the uploader retries from scratch (3 attempts).
+- Two more upstream bugs surfaced on the way: a reset at the start of the image (the data length
+  request answered with `APP_ERROR_CHECK`, 1M PHY), and receipts sent before the flash write, which
+  overran the 16 buffers on a fast link. Both fixed.
+- The upload taking twice as long (18-21 s instead of 9-11 s) is one packet per connection event
+  for a whole connection; most likely Windows sharing its radio with the mouse in use (not
+  proven). The uploader asks for a new slot when it sees that pattern (not yet seen in action).
+- Verified: 30 of 30 left-half Bluetooth updates (mouse connected), 6 of 6 with the mouse off,
+  simulated link losses recovered on both halves (right on battery), `update.ps1` for both halves
+  twice. Not verified: left half over Bluetooth with its cable out; the "no firmware and no USB
+  power" boot rule on its own.
+
 ### Phase 2: keymap editing (2026-11-30)
 
 Firmware (`zmk/`; Studio's keymap requests already covered set binding, save/discard, layer
@@ -270,7 +291,9 @@ Logs are in `%LOCALAPPDATA%\zmk-sofle\logs` (newest 50 of each kind):
   10 s, whether a plain GATT read still gets an answer, and whether the bootloader advertises
   again within 15 s of the disconnect.
 
-How to read the post-mortem:
+How to read the post-mortem (since the zmk-sofle bootloader, a failed attempt is retried and
+logged as "attempt N"; the full post-mortem only comes after the last one; the probe and the
+test switches are in bootloader/README.md):
 - "The Bluetooth link dropped N s into the ... step": look at the `event: link parameters
   changed` lines before the drop; a drop exactly one supervision timeout (2.0 s) after a change
   means the bootloader missed that connection update (see the erase stalls above).

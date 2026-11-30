@@ -1,0 +1,179 @@
+diff --git a/lib/sdk11/components/libraries/bootloader_dfu/dfu_transport_ble.c b/lib/sdk11/components/libraries/bootloader_dfu/dfu_transport_ble.c
+index be6b672..845f68c 100644
+--- a/lib/sdk11/components/libraries/bootloader_dfu/dfu_transport_ble.c
++++ b/lib/sdk11/components/libraries/bootloader_dfu/dfu_transport_ble.c
+@@ -18,6 +18,7 @@
+ #include "boards.h"
+ #include "nrf.h"
+ #include "nrf_sdm.h"
++#include "nrf_soc.h"
+ #include "nrf_gpio.h"
+ #include "app_util.h"
+ #include "app_error.h"
+@@ -50,7 +51,12 @@
+ #define MAX_CONN_INTERVAL                    (uint16_t)(MSEC_TO_UNITS(30, UNIT_1_25_MS))             /**< Maximum acceptable connection interval (15 milliseconds). */
+ #define SLAVE_LATENCY                        4                                                       /**< Slave latency. */
+ #define CONN_SUP_TIMEOUT                     MSEC_TO_UNITS(8000, UNIT_10_MS)                         /**< Connection supervisory timeout (4 seconds). */
+-#define SPEEDUP_FLASH_WRITES                 1 /**< Speedup FLASH writes by changing Softdevice local latency */
++// zmk-sofle experiment (sofle4): off, see bootloader/README.md
++// #define SPEEDUP_FLASH_WRITES                 1 /**< Speedup FLASH writes by changing Softdevice local latency */
++
++// zmk-sofle: GPREGRET value that restarts the bootloader in Bluetooth (OTA) DFU mode
++// (DFU_MAGIC_OTA_RESET in src/main.c).
++#define SOFLE_DFU_MAGIC_OTA_RESET            0xA8
+ 
+ #define APP_ADV_INTERVAL                     MSEC_TO_UNITS(25, UNIT_0_625_MS)                        /**< The advertising interval (25 ms.). */
+ #define APP_ADV_TIMEOUT                      BLE_GAP_ADV_TIMEOUT_GENERAL_UNLIMITED                   /**< The advertising timeout in units of seconds. This is set to @ref BLE_GAP_ADV_TIMEOUT_GENERAL_UNLIMITED so that the advertisement is done as long as there there is a call to @ref dfu_transport_close function.*/
+@@ -94,9 +100,16 @@ static ble_dfu_t            m_dfu;
+ static pkt_type_t           m_pkt_type;                                                              /**< Type of packet to be expected from the DFU Controller. */
+ static uint8_t              m_update_mode;                                                           /**< Type of update mode specified by the DFU Controller. */
+ static uint32_t             m_num_of_firmware_bytes_rcvd;                                            /**< Cumulative number of bytes of firmware data received. */
++// zmk-sofle: packet receipts count bytes written to flash (see dfu_cb_handler). Lengths of the
++// packets waiting for flash, in order; more entries than HCI_RX_BUF_QUEUE_SIZE, a power of 2.
++#define SOFLE_RX_LEN_FIFO_SIZE               32
++static uint32_t             m_num_of_firmware_bytes_written;
++static uint16_t             m_rx_len_fifo[SOFLE_RX_LEN_FIFO_SIZE];
++static uint8_t              m_rx_len_head, m_rx_len_tail;
+ static uint16_t             m_pkt_notif_target;                                                      /**< Number of packets of firmware data to be received before transmitting the next Packet Receipt Notification to the DFU Controller. */
+ static uint16_t             m_pkt_notif_target_cnt;                                                  /**< Number of packets of firmware data received after sending last Packet Receipt Notification or since the receipt of a @ref BLE_DFU_PKT_RCPT_NOTIF_ENABLED event from the DFU service, which ever occurs later.*/
+ static uint8_t            * mp_rx_buffer;                                                            /**< Pointer to a RX buffer.*/
++static bool                 m_dfu_started            = false;                                        /**< zmk-sofle: a START was received, so the application area may already be (partly) erased. */
+ static bool                 m_tear_down_in_progress  = false;                                        /**< Variable to indicate whether a tear down is in progress. A tear down could be because the application has initiated it or the peer has disconnected. */
+ static bool                 m_pkt_rcpt_notif_enabled = false;                                        /**< Variable to denote whether packet receipt notification has been enabled by the DFU controller.*/
+ static uint16_t             m_conn_handle            = BLE_CONN_HANDLE_INVALID;                      /**< Handle of the current connection. */
+@@ -269,6 +282,24 @@ static void dfu_cb_handler(uint32_t packet, uint32_t result, uint8_t * p_data)
+                 err_code = hci_mem_pool_rx_consume(p_data);
+                 APP_ERROR_CHECK(err_code);
+ 
++                // zmk-sofle: packet receipts are sent here, once the packets are in flash and
++                // their buffers free again, instead of on reception (app_data_process). A
++                // receipt on reception says nothing about the HCI_RX_BUF_QUEUE_SIZE (16) buffers
++                // still waiting for flash: on a fast link (Windows not sharing its radio with
++                // another device) the uploader then overran them, "operation failed" after a few
++                // batches (bootloader/README.md). Flash writes complete in the order received.
++                m_num_of_firmware_bytes_written += m_rx_len_fifo[m_rx_len_tail++ & (SOFLE_RX_LEN_FIFO_SIZE - 1)];
++                if (mp_final_packet != p_data && m_pkt_rcpt_notif_enabled)
++                {
++                    m_pkt_notif_target_cnt--;
++                    if (m_pkt_notif_target_cnt == 0)
++                    {
++                        err_code = ble_dfu_pkts_rcpt_notify(&m_dfu, m_num_of_firmware_bytes_written);
++                        APP_ERROR_CHECK(err_code);
++                        m_pkt_notif_target_cnt = m_pkt_notif_target;
++                    }
++                }
++
+                 // If the callback matches final data packet received then the peer is notified.
+                 if (mp_final_packet == p_data)
+                 {
+@@ -357,6 +388,8 @@ static void start_data_process(ble_dfu_t * p_dfu, ble_dfu_evt_t * p_evt)
+         // Extract the size of from the DFU Packet Characteristic.
+         uint8_t * p_length_data = p_evt->evt.ble_dfu_pkt_write.p_data;
+ 
++        m_dfu_started = true;
++
+         start_packet.sd_image_size  = uint32_decode(p_length_data + SD_IMAGE_SIZE_OFFSET);
+         start_packet.bl_image_size  = uint32_decode(p_length_data + BL_IMAGE_SIZE_OFFSET);
+         start_packet.app_image_size = uint32_decode(p_length_data + APP_IMAGE_SIZE_OFFSET);
+@@ -485,6 +518,9 @@ static void app_data_process(ble_dfu_t * p_dfu, ble_dfu_evt_t * p_evt)
+     dfu_pkt.params.data_packet.packet_length = length / sizeof(uint32_t);
+     dfu_pkt.params.data_packet.p_data_packet = (uint32_t *)mp_rx_buffer;
+ 
++    // zmk-sofle: remember the length for the receipt sent when this packet is in flash.
++    m_rx_len_fifo[m_rx_len_head++ & (SOFLE_RX_LEN_FIFO_SIZE - 1)] = (uint16_t) length;
++
+     err_code = dfu_data_pkt_handle(&dfu_pkt);
+ 
+     if (err_code == NRF_SUCCESS)
+@@ -500,22 +536,7 @@ static void app_data_process(ble_dfu_t * p_dfu, ble_dfu_evt_t * p_evt)
+         // Firmware data packet was handled successfully. And more firmware data is expected.
+         m_num_of_firmware_bytes_rcvd += p_evt->evt.ble_dfu_pkt_write.len;
+ 
+-        // Check if a packet receipt notification is needed to be sent.
+-        if (m_pkt_rcpt_notif_enabled)
+-        {
+-            // Decrement the counter for the number firmware packets needed for sending the
+-            // next packet receipt notification.
+-            m_pkt_notif_target_cnt--;
+-
+-            if (m_pkt_notif_target_cnt == 0)
+-            {
+-                err_code = ble_dfu_pkts_rcpt_notify(p_dfu, m_num_of_firmware_bytes_rcvd);
+-                APP_ERROR_CHECK(err_code);
+-
+-                // Reset the counter for the number of firmware packets.
+-                m_pkt_notif_target_cnt = m_pkt_notif_target;
+-            }
+-        }
++        // zmk-sofle: the packet receipt is sent once the packet is in flash (dfu_cb_handler).
+     }
+     else
+     {
+@@ -801,10 +822,29 @@ static void on_ble_evt(ble_evt_t * p_ble_evt)
+                 err_code = sd_ble_gap_conn_param_update(m_conn_handle, &p_conn_params);
+                 APP_ERROR_CHECK(err_code);
+ 
++                // zmk-sofle: ask for the longest link-layer packets ourselves. Upstream only
++                // answers when the central asks; Windows does that on some connections only, and
++                // without it each 244-byte image packet goes out as ten 27-byte fragments: about
++                // one packet per connection event, so the upload took twice as long
++                // (bootloader/README.md). Errors are harmless: the link keeps 27 bytes.
++                (void) sd_ble_gap_data_length_update(m_conn_handle, NULL, NULL);
++
+             }
+             break;
+ 
+         case BLE_GAP_EVT_DISCONNECTED:
++            // zmk-sofle: the link was lost during an update (not the reset after "activate").
++            // Upstream keeps going: when the erase or a flash write completes it notifies a peer
++            // that is gone, APP_ERROR_CHECK resets, and with the application erased the next boot
++            // is USB DFU only, so a half on battery could only be recovered with a cable. Instead,
++            // restart right away in Bluetooth DFU mode: the half advertises again within about a
++            // second, in a clean state, and the uploader starts the update over.
++            if (m_dfu_started && !m_tear_down_in_progress)
++            {
++                (void) sd_power_gpregret_clr(0, 0xFFFFFFFF);
++                (void) sd_power_gpregret_set(0, SOFLE_DFU_MAGIC_OTA_RESET);
++                NVIC_SystemReset();
++            }
+             {
+                 uint8_t  sys_attr[128];
+                 uint16_t sys_attr_len = 128;
+@@ -946,7 +986,18 @@ static void on_ble_evt(ble_evt_t * p_ble_evt)
+         case BLE_GAP_EVT_DATA_LENGTH_UPDATE_REQUEST:
+           // Let Softdevice decide the data length
+           // ble_gap_data_length_params_t* param = &evt->evt.gap_evt.params.data_length_update_request.peer_params
+-          APP_ERROR_CHECK( sd_ble_gap_data_length_update(m_conn_handle, NULL, NULL) );
++          // zmk-sofle: not fatal. Upstream's APP_ERROR_CHECK reset the chip when this returned
++          // BUSY (our own request from connect, or another link procedure, still running) or
++          // RESOURCES: the half went silent right as the image started, one supervision timeout
++          // before Windows noticed (bootloader/README.md). The procedure already running
++          // negotiates the same maximum, and otherwise the link keeps its current length.
++          (void) sd_ble_gap_data_length_update(m_conn_handle, NULL, NULL);
++        break;
++
++        case BLE_GAP_EVT_PHY_UPDATE:
++          // zmk-sofle: the PHY update requested at connect is done; the data length request
++          // made at connect may have been refused as busy meanwhile, so ask again now.
++          (void) sd_ble_gap_data_length_update(m_conn_handle, NULL, NULL);
+         break;
+ 
+         case BLE_GAP_EVT_PHY_UPDATE_REQUEST:
+diff --git a/src/main.c b/src/main.c
+index c988ee4..7073d19 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -286,6 +286,13 @@ static void check_dfu_mode(void) {
+     dfu_start = 1;
+   }
+ 
++  // zmk-sofle: no valid application and no USB power (a half on battery whose update failed):
++  // USB DFU cannot happen, so wait for a Bluetooth update instead of sitting dark. With USB
++  // power it stays USB DFU (the NICENANO drive), as upstream.
++  if (!valid_app && !(NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk)) {
++    _ota_dfu = 1;
++  }
++
+ #ifdef DEFAULT_TO_OTA_DFU
+   // Default to OTA DFU mode, instead of Serial DFU mode, if there is no app present, 
+   // because otherwise, if there is no application, it will restart in Serial DFU mode,

@@ -16,9 +16,9 @@ which half it is and remembers its address in %LOCALAPPDATA%\zmk-sofle\ble-halve
 that it refuses to upload left firmware to the right half and vice versa (-Package skips this).
 
 Speed depends on the bootloader: from Adafruit bootloader 0.10.0 on, about 25 KB/s (10 s per
-half); older ones only take 20-byte packets, about 4 KB/s. To update the bootloader, copy
-update-nice_nano_bootloader-<version>_nosd.uf2 (Adafruit_nRF52_Bootloader releases on GitHub)
-onto the NICENANO drive, then flash the firmware again by USB.
+half); older ones only take 20-byte packets, about 4 KB/s. Both halves run the zmk-sofle build of
+0.11.0 (bootloader\README.md): after a lost link it restarts in Bluetooth update mode, and the
+uploader starts over by itself (up to 3 attempts). To update the bootloader, see that README.
 
 The uploader (scripts\BleDfu.cs) is compiled on first use with the .NET Framework compiler
 that comes with Windows; nothing is downloaded.
@@ -105,11 +105,11 @@ function Send-Package([string]$Label, [string]$File, [string]$Which = "") {
         throw "$Label was not updated: wrong half. A half in update mode stays there: power it off and on to leave."
     }
     if ($LASTEXITCODE -ne 0) {
-        throw ("$Label was not updated. A half in update mode stays there. If the upload had not started, " +
-               "run this again. If it stopped partway (or the bootloader reports 'invalid state'), the " +
-               "bootloader must restart first: switch the half off and on with no USB cable in, put it " +
-               "into update mode again if it starts normally, then run this again. Still failing: update " +
-               "it over USB (.\scripts\flash.ps1).")
+        throw ("$Label was not updated (the uploader already retried). A half in update mode stays there. " +
+               "With the zmk-sofle bootloader (bootloader\README.md) it restarts in Bluetooth update mode " +
+               "after a lost link: run this again with -InUpdateMode. With the stock bootloader, an " +
+               "upload that stopped after the erase leaves it in USB-only update mode: plug it in and " +
+               "copy its .uf2 onto the NICENANO drive (on battery it stays dark until then).")
     }
     Write-Host "Done: $Label restarted with the new firmware." -ForegroundColor Green
 }
