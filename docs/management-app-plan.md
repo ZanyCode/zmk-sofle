@@ -27,7 +27,7 @@ Firmware updates keep going through `scripts/flash-ble.ps1`; the app can call it
 |---|---|---|
 | Protocol | Our own, not ZMK Studio compatible. Keep the Studio framing (0xAB/0xAC/0xAD) and the USB serial + BLE GATT transports, replace the messages. | We control both ends; Studio's messages lack events, battery, version and behavior configs. |
 | Encoding | Protobuf: our `.proto` files in `zmk/app/proto/zmk/`, nanopb in the firmware (already in the build), Google.Protobuf in the app. Drop the `zmk-studio-messages` west module. | One schema for both sides, evolvable; nanopb is already wired into the build. |
-| App | .NET 10 (LTS, installed), WPF, `app/SofleManager/` in this repo. WinRT Bluetooth via the `net10.0-windows10.0.22621.0` target, USB serial via System.IO.Ports. | Everything needed is on this PC except three NuGet packages (Google.Protobuf, Grpc.Tools for codegen, System.IO.Ports): approving this plan approves those downloads. |
+| App | .NET 10 host (`app/SofleManager/`): a WPF window holding only a WebView2 control; connections, protocol and Windows APIs (keyboard layout) stay in C# (`SofleManager.Core`). UI: Svelte 5 + TypeScript + Vite in `app/web/`, built to static files that ship in the app (served from a virtual host, no server). They talk over WebView2 messages: a generic `rpc` call that passes protobuf messages as JSON (Google.Protobuf JsonFormatter), plus host calls (connect, layout characters) and events. | Modern styling is easy on the web side; Bluetooth, USB serial and Windows layout APIs are easy in C#. In development the window loads the Vite dev server (hot reload); the web app also runs in a plain browser against mock data. Downloads: NuGet Google.Protobuf, Grpc.Tools, System.IO.Ports, Microsoft.Web.WebView2; npm Svelte, Vite, TypeScript and their tooling. |
 | Characters | `MapVirtualKeyEx` + `ToUnicodeEx` with the foreground keyboard layout (`GetKeyboardLayout`), per HID usage and modifier level; refresh on layout change. | Exact for any layout, including EurKEY AltGr. |
 | Source of truth | The keyboard. A firmware update keeps the saved settings (as with Studio today); the app shows "differs from firmware defaults" and offers **Export to .keymap** and **Reset to firmware defaults**. | Live editing means the device holds the current state. |
 | New instances | Instances become data, not devices: one device per configurable behavior type (hold-tap, mod-morph, macro, tap-dance, sticky key, caps word, key repeat), and the binding gets a new `instance` field that picks a record in that type's instance table (heap-allocated, saved in settings). Devicetree-defined instances (`hm_l`, the umlaut macros, ...) are loaded into the tables at boot as defaults. Combos and conditional layers become dynamic arrays. | Zephyr devices are fixed at build time, but nothing forces a behavior instance to be a device. No per-type limits: only RAM and the 32 KB settings area bound the count. |
@@ -132,8 +132,29 @@ Newest first. Each entry says what is done, what is verified on the keyboard, an
 
 ### Phase 1: live viewer (next)
 
-Not started. Scope: see the Phases table. Start by reading `zmk/app/src/studio/keymap_subsystem.c`
-(physical layout and keymap encoding) and `behavior_subsystem.c`.
+Done first (2026-11-30): the UI moved from WPF to a web app (user preference: modern styling).
+
+- `app/web/`: Svelte 5 + TypeScript + Vite (TypeScript 6: svelte-check does not support 7
+  yet). `src/lib/host.ts` is the bridge to C#; outside the app it falls back to
+  `src/lib/mock.ts` (sample data), so `npm run dev` in a normal browser shows the UI.
+  `src/lib/keyboard.svelte.ts` holds connection and device state; `src/lib/types.ts` mirrors the
+  protobuf JSON. Design tokens (light/dark from the system theme) in `src/app.css`.
+- `app/SofleManager/`: WPF window with only a WebView2 control (`MainWindow.xaml.cs`) and
+  `WebBridge.cs` (methods `connect`, `disconnect`, generic `rpc` passing protobuf JSON; events
+  `disconnected`, `notification`). The build runs `npm run build` in `app/web` when it changed
+  and copies `dist` to `wwwroot`; the window serves it from `https://app.sofle/`.
+- Development: `npm run dev` in `app/web` (or the `web` entry in `.claude/launch.json`), then
+  `SofleManager.exe --dev` loads the dev server with hot reload and dev tools.
+- Testing the real window: start it with the environment variable
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`, then drive it over the
+  DevTools protocol (Node 22 has `fetch` and `WebSocket` built in: `http://127.0.0.1:9222/json`,
+  `Runtime.evaluate`, `Page.captureScreenshot`).
+- Verified on the keyboard: the window connects over USB and over Bluetooth and shows both
+  halves (battery, commit) and the keyboard card.
+
+Next: the rest of Phase 1 (see the Phases table). Start by reading
+`zmk/app/src/studio/keymap_subsystem.c` (physical layout and keymap encoding) and
+`behavior_subsystem.c`.
 
 ### Phase 0: groundwork (done 2026-11-30)
 

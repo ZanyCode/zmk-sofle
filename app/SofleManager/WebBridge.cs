@@ -1,0 +1,136 @@
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Windows.Threading;
+using Google.Protobuf;
+using Microsoft.Web.WebView2.Wpf;
+using SofleManager.Core;
+
+namespace SofleManager;
+
+/// <summary>
+/// The web UI's way to the keyboard (counterpart: app/web/src/lib/host.ts).
+///   web -> host  { id, method, params }
+///   host -> web  { id, result } | { id, error } | { event, data }
+/// Methods: connect { preference: auto|usb|bluetooth } -> { description }; disconnect;
+/// rpc { request: zmk.studio.Request as protobuf JSON } -> zmk.studio.RequestResponse as JSON.
+/// Events: disconnected { reason }; notification (zmk.studio.Notification as JSON).
+/// </summary>
+public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncDisposable
+{
+    private static readonly JsonFormatter Formatter = new(JsonFormatter.Settings.Default.WithFormatDefaultValues(true));
+
+    private RpcClient? _client;
+
+    public void OnMessage(string json)
+    {
+        _ = HandleAsync(json);
+    }
+
+    private async Task HandleAsync(string json)
+    {
+        long id = 0;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            id = root.GetProperty("id").GetInt64();
+            string method = root.GetProperty("method").GetString() ?? "";
+            root.TryGetProperty("params", out var parameters);
+
+            string? result = method switch
+            {
+                "connect" => await ConnectAsync(parameters),
+                "disconnect" => await DisconnectAsync(),
+                "rpc" => await RpcAsync(parameters),
+                _ => throw new RpcException($"Unknown method '{method}'."),
+            };
+            Post(writer =>
+            {
+                writer.WriteNumber("id", id);
+                writer.WritePropertyName("result");
+                if (result == null) writer.WriteNullValue();
+                else writer.WriteRawValue(result);
+            });
+        }
+        catch (Exception e)
+        {
+            Post(writer =>
+            {
+                writer.WriteNumber("id", id);
+                writer.WriteString("error", e.Message);
+            });
+        }
+    }
+
+    private async Task<string?> ConnectAsync(JsonElement parameters)
+    {
+        string preference = parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("preference", out var p)
+            ? p.GetString() ?? "auto" : "auto";
+        var connection = preference switch
+        {
+            "usb" => ConnectionPreference.Usb,
+            "bluetooth" => ConnectionPreference.Bluetooth,
+            _ => ConnectionPreference.Auto,
+        };
+
+        await DisconnectAsync();
+        var client = await KeyboardConnector.ConnectAsync(connection);
+        client.Disconnected += () => OnDisconnected(client);
+        client.NotificationReceived += n => PostEvent("notification", Formatter.Format(n));
+        _client = client;
+
+        return JsonSerializer.Serialize(new { description = client.Description });
+    }
+
+    private void OnDisconnected(RpcClient client)
+    {
+        if (ReferenceEquals(_client, client))
+        {
+            _client = null;
+            PostEvent("disconnected", JsonSerializer.Serialize(new { reason = "The keyboard disconnected." }));
+        }
+    }
+
+    private async Task<string?> DisconnectAsync()
+    {
+        var client = _client;
+        _client = null;
+        if (client != null)
+        {
+            await client.DisposeAsync();
+        }
+        return null;
+    }
+
+    private async Task<string?> RpcAsync(JsonElement parameters)
+    {
+        var client = _client ?? throw new RpcException("Not connected.");
+        var request = JsonParser.Default.Parse<Zmk.Studio.Request>(parameters.GetProperty("request").GetRawText());
+        var response = await client.CallAsync(request);
+        return Formatter.Format(response);
+    }
+
+    private void PostEvent(string name, string dataJson) => Post(writer =>
+    {
+        writer.WriteString("event", name);
+        writer.WritePropertyName("data");
+        writer.WriteRawValue(dataJson);
+    });
+
+    // Builds { ... } and posts it on the UI thread (WebView2 calls must come from there).
+    private void Post(Action<Utf8JsonWriter> write)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            write(writer);
+            writer.WriteEndObject();
+        }
+        string json = Encoding.UTF8.GetString(stream.ToArray());
+        dispatcher.InvokeAsync(() => webView.CoreWebView2?.PostWebMessageAsJson(json));
+    }
+
+    public async ValueTask DisposeAsync() => await DisconnectAsync();
+}

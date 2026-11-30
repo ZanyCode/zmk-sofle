@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- The app window: WebView2 showing the web UI in ../web, plus the bridge to the keyboard. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
@@ -7,10 +8,35 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <AssemblyName>SofleManager</AssemblyName>
+    <WebDir>$(MSBuildProjectDirectory)\..\web</WebDir>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\SofleManager.Core\SofleManager.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+  </ItemGroup>
+
+  <!-- Builds the web UI (npm) and copies it to wwwroot next to the exe. Skipped when nothing in
+       web/ changed; -p:SkipWebBuild=true skips it entirely (e.g. while running the dev server). -->
+  <ItemGroup>
+    <WebSource Include="$(WebDir)\src\**\*;$(WebDir)\public\**\*;$(WebDir)\index.html;$(WebDir)\package.json;$(WebDir)\vite.config.ts" />
+  </ItemGroup>
+
+  <Target Name="BuildWeb" BeforeTargets="Build" Condition="'$(SkipWebBuild)' != 'true'"
+          Inputs="@(WebSource)" Outputs="$(WebDir)\dist\index.html">
+    <Exec Command="npm ci" WorkingDirectory="$(WebDir)" Condition="!Exists('$(WebDir)\node_modules')" />
+    <Exec Command="npm run build" WorkingDirectory="$(WebDir)" />
+  </Target>
+
+  <Target Name="CopyWeb" AfterTargets="Build" Condition="'$(SkipWebBuild)' != 'true'">
+    <ItemGroup>
+      <WebDist Include="$(WebDir)\dist\**\*" />
+    </ItemGroup>
+    <RemoveDir Directories="$(OutDir)wwwroot" />
+    <Copy SourceFiles="@(WebDist)" DestinationFiles="@(WebDist->'$(OutDir)wwwroot\%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
 
 </Project>
