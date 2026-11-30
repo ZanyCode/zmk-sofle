@@ -132,5 +132,17 @@ public sealed class RpcClient : IAsyncDisposable
         return response.Device.GetStatus;
     }
 
+    /// <summary>
+    /// Reboots a half into its bootloader: the USB one (NICENANO drive) for a half plugged into
+    /// this PC, otherwise Bluetooth update mode. Reset the right half first: it is reached
+    /// through the left one.
+    /// </summary>
+    public async Task<Zmk.Device.UpdateModeResult> EnterUpdateModeAsync(Zmk.Device.Side side, bool usb, CancellationToken cancellationToken = default)
+    {
+        var request = new Zmk.Device.UpdateModeRequest { Side = side, Usb = usb };
+        var response = await CallAsync(new Request { Device = new Zmk.Device.Request { EnterUpdateMode = request } }, cancellationToken);
+        return response.Device.EnterUpdateMode;
+    }
+
     public ValueTask DisposeAsync() => _transport.DisposeAsync();
 }

@@ -1,6 +1,6 @@
 using SofleManager.Core;
 
-// sofle [info|status|keymap|live|selftest|chars] [--usb|--ble]
+// sofle [info [--json]|status|keymap|live|selftest|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
 var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "info";
 if (command == "chars")
 {
@@ -21,8 +21,12 @@ try
     switch (command)
     {
         case "info":
-            PrintInfo(await client.GetInfoAsync());
+            var info = await client.GetInfoAsync();
+            if (args.Contains("--json")) Console.WriteLine(Google.Protobuf.JsonFormatter.Default.Format(info));
+            else PrintInfo(info);
             break;
+        case "update-mode":
+            return await EnterUpdateMode(client, args);
         case "status":
             PrintStatus(await client.GetStatusAsync());
             break;
@@ -35,7 +39,7 @@ try
         case "selftest":
             return await SelfTest(client);
         default:
-            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest or chars.");
+            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, chars or update-mode.");
             return 2;
     }
     return 0;
@@ -44,6 +48,35 @@ catch (RpcException e)
 {
     Console.Error.WriteLine(e.Message);
     return 1;
+}
+
+// Exit codes for scripts/update.ps1: 0 the half reboots into update mode, 4 right half not
+// connected to the left one, 5 firmware without the command or the reset behavior, 1 anything else.
+static async Task<int> EnterUpdateMode(RpcClient client, string[] args)
+{
+    var half = args.Where(a => !a.StartsWith("--")).Skip(1).FirstOrDefault();
+    if (half is not ("left" or "right"))
+    {
+        Console.Error.WriteLine("Usage: sofle update-mode left|right [--to-usb]   (--to-usb: USB bootloader drive instead of Bluetooth)");
+        return 2;
+    }
+    var side = half == "left" ? Zmk.Device.Side.Left : Zmk.Device.Side.Right;
+    var result = await client.EnterUpdateModeAsync(side, args.Contains("--to-usb"));
+    switch (result)
+    {
+        case Zmk.Device.UpdateModeResult.UpdateModeOk:
+            Console.WriteLine($"The {half} half restarts into {(args.Contains("--to-usb") ? "the USB bootloader" : "Bluetooth update mode")}.");
+            return 0;
+        case Zmk.Device.UpdateModeResult.UpdateModeNotConnected:
+            Console.Error.WriteLine("The right half is not connected to the left one (off or asleep: press a key on it).");
+            return 4;
+        case Zmk.Device.UpdateModeResult.UpdateModeNotSupported:
+            Console.Error.WriteLine("The keyboard's firmware cannot do this (no &ble_dfu reset behavior).");
+            return 5;
+        default:
+            Console.Error.WriteLine($"The keyboard could not start update mode ({result}).");
+            return 1;
+    }
 }
 
 static void PrintInfo(Zmk.Device.Info info)

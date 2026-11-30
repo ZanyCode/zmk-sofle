@@ -40,7 +40,25 @@ git subtree pull --prefix=zmk https://github.com/zmkfirmware/zmk.git main --squa
 
 Resolve any conflicts with the local changes like a normal merge, then rebuild and test.
 
-# Flashing over Bluetooth (default)
+# Updating without touching the keyboard
+
+```powershell
+.\scripts\update.ps1                 # right half, then left half
+.\scripts\update.ps1 -Half left      # keymap-only changes
+```
+
+The script asks the keyboard to restart each half into its bootloader. If the left half is
+plugged into this PC, it goes into the USB bootloader and gets the `.uf2` copied onto its
+NICENANO drive; otherwise a half goes into Bluetooth update mode and gets the `.zip`. The right
+half always goes over Bluetooth (this PC cannot see it on USB), so unplug its cable first.
+At the end it reads both halves' firmware commits back and compares them with the checkout.
+Both halves must be awake: after an hour idle they sleep until a key is pressed. Needs firmware
+with the update-mode command; older firmware is updated once the manual way below.
+
+Logs of every run are in `%LOCALAPPDATA%\zmk-sofle\logs`. What to do when an update fails is in
+CLAUDE.md ("When an update fails"); `-Repeat N` runs the update N times in a row as a test.
+
+# Flashing over Bluetooth (manual)
 
 ```powershell
 .\scripts\flash-ble.ps1              # left half, then right half

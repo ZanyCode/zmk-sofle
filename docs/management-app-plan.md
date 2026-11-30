@@ -19,7 +19,8 @@ A Windows app that connects to the keyboard over USB or Bluetooth and:
 - writes the device state back to `config/eyelash_sofle.keymap` on request, so the repo stays the
   source a firmware build starts from.
 
-Firmware updates keep going through `scripts/flash-ble.ps1`; the app can call it later.
+Firmware updates go through `scripts/update.ps1` (unattended: the PC tells each half to enter
+its bootloader); the app can call it later.
 
 ## Decisions
 
@@ -129,6 +130,105 @@ processors.
 ## Progress
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
+
+### Unattended firmware updates (done 2026-11-30, between phases 1 and 2)
+
+`.\scripts\update.ps1` updates both halves without anyone touching the keyboard.
+- Protocol: `zmk.device.Request.enter_update_mode {side, usb}` → `UpdateModeResult`
+  (`device_subsystem.c`). The left half runs a reset behavior 500 ms later (so the answer gets
+  out); the right half gets it through the split link (`zmk_behavior_invoke_binding` with the
+  peripheral as source), or NOT_CONNECTED if it is off or asleep. `usb` picks `&bootloader`
+  (USB drive), otherwise `&ble_dfu` (magic 0xA8); found by devicetree, not by label.
+- CLI: `sofle update-mode left|right [--to-usb]`, `sofle info --json`.
+- Script: right half first, then left. The PC decides the mode: `--to-usb` for the left half
+  when Windows sees ZMK's USB device (1D50:615E), Bluetooth otherwise. Ends by comparing the
+  halves' commits with HEAD.
+- Learned: in Bluetooth mode the bootloader shows **no** drive, even on USB. A Bluetooth upload with the half on USB
+  erases fine but stalls during the transfer. The right half cannot be seen on USB, so it
+  always goes over Bluetooth; its cable must be out.
+- Changed in BleDfu.cs: the fast connection is requested only after the erase. The left half's
+  erase had once never finished ("no answer to 0x01", bootloader hung until power-cycled), and a
+  7.5 ms interval during the erase was the suspect. But the logs since show Windows keeps the
+  interval at 15 ms even after the request, so that theory is unproven; erases take 7–15 s.
+- Instrumentation (for the next stall): see "Diagnosing a stalled upload" below. Soak test
+  `update.ps1 -Repeat 3`: 3 of 3 ok (right over Bluetooth, left over USB, 40 s per run;
+  receipts 35–156 ms, average 63 ms; link 15 ms, latency 0, 1M PHY, PDU 247).
+
+- First stalls caught with the logs (2026-11-30, left half, forced Bluetooth on USB: 2 drops
+  in 13 uploads; the right half had none in 5, but its erase is shorter):
+  - The link drops during the **erase**, about 4 s in. Windows raises the slave latency from 0
+    to 4 about 2 s into the erase (no traffic then, so it saves power); in the failed run the
+    link dropped exactly 2.0 s later, which is the supervision timeout. So the bootloader most
+    likely missed that connection update while its SoftDevice was erasing flash. Successful
+    runs get the same update and survive it, so it is a collision, not a rule.
+  - Windows then reconnects by itself (MaintainConnection), but the bootloader's update
+    session is gone; the half drops again and stops advertising. On USB it then shows its
+    NICENANO drive (falls back to the USB bootloader), so a `.uf2` copy restores it without
+    touching the keyboard; on battery it needs a power cycle.
+  - USB is **not** the cause: 11 of 13 forced Bluetooth uploads with the left half on USB
+    worked. The stall seen earlier on USB (during the image, "packet receipt") was not
+    reproduced and stays open.
+  - Fixed: the uploader now fails at the first disconnect with "the link dropped N s into the
+    erasing step" instead of waiting 90 s.
+  - Tried, did not help: reads during the erase (every 500 ms, or back to back) do not stop
+    Windows raising the latency; letting the latency settle at 4 *before* the erase still
+    dropped 3.6 s into it, with no change during the erase. So the latency update is not the
+    cause: the bootloader itself goes silent for over 2 s while erasing (the supervision
+    timeout of the 15 ms link Windows uses).
+  - Done: the uploader switches the link to Windows' PowerOptimized preset (90–180 ms
+    interval, **6 s** supervision timeout) for the erase and back to ThroughputOptimized
+    (15 ms, 2 s) for the image (`RequestLink`, waits until the timeout is in effect). The erase
+    also got faster: 6 s instead of 12–14 s. No link drop in the 7 uploads since (before: 3 in
+    14), not yet enough runs to call it fixed.
+  - New, open: 1 of those 7 uploads validated and activated cleanly, but the left half then
+    came up in its USB bootloader (drive) instead of the firmware. The application area in
+    `CURRENT.UF2` matched the image byte for byte, so the transfer was fine. Candidates: the
+    bootloader's valid flag (the settings page is not in the UF2 dump), or its double-reset
+    detection (a reset within ~0.5 s of the firmware starting). On USB a `.uf2` copy restores
+    it; on battery it would need a power cycle and a manual update.
+  - Upload speed varies between runs: 10–11 s (receipts from 23 ms) or 20 s (every receipt
+    ≥ 119 ms, about one packet per 15 ms event), in both directions after the link switch.
+  - A soak once aborted because reading the run log locked it; update.ps1 now writes its log
+    with shared access and logging can no longer fail an update.
+  - Possible next steps: more soak runs to confirm the drop fix; find out why a validated
+    image does not start (read the settings page from the bootloader, or watch the reset
+    reasons); let update.ps1 restore a left half on USB from its drive after any failure.
+
+#### Diagnosing a stalled upload
+
+Logs are in `%LOCALAPPDATA%\zmk-sofle\logs` (newest 50 of each kind):
+- `update-<time>.log` (update.ps1): checkout and firmware files, Bluetooth adapter and driver,
+  keyboard status (batteries, USB power, right half connected) before each half, the USB or
+  Bluetooth decision with the USB devices seen, the `sofle update-mode` answer, timings, and on
+  failure the post-mortem lines copied from the uploader log.
+- `ble-<time>-<half>.log` (BleDfu.cs): advertisements, connection/session/link-parameter/PHY
+  events, every control write and notification with timestamps, one line per batch of image
+  packets (bytes sent, write time, receipt time), receipt statistics. On failure a post-mortem:
+  bytes sent vs confirmed, last notification, link state, notifications arriving in the next
+  10 s, whether a plain GATT read still gets an answer, and whether the bootloader advertises
+  again within 15 s of the disconnect.
+
+How to read the post-mortem:
+- "The Bluetooth link dropped N s into the ... step": look at the `event: link parameters
+  changed` lines before the drop; a drop exactly one supervision timeout (2.0 s) after a change
+  means the bootloader missed that connection update (see the erase stalls above).
+- Late notifications arrive: the bootloader was slow, not stuck (flash writes behind); fewer
+  packets per receipt (`flash-ble.ps1 -PacketsPerReceipt 4`) should help.
+- No notifications, but the GATT read is answered: the link and SoftDevice are fine, the DFU
+  code in the bootloader stopped (lost packet, full buffer); look at the last batches' timings.
+- GATT read not answered, connection still "Connected": Windows thinks the link is up but the
+  half is gone or hung; compare with the link events just before.
+- Advertising again after the disconnect: the bootloader recovered and a re-run can work;
+  not advertising: it hung and needs a power cycle (or unplugging, if it is on USB).
+
+Reproducing: `update.ps1 -Repeat N` (soak), `update.ps1 -Half left -ForceBluetooth` (the stall
+with the left half on USB; afterwards double-press its reset or unplug it).
+- Verified: right half over Bluetooth and left half over USB, both unattended, versions read
+  back; the left half over Bluetooth (forced, while on USB) in the soaks above. Not verified:
+  the left half over Bluetooth with its cable out via `update.ps1`, and the NOT_CONNECTED path
+  (right half asleep).
+- Stopped here (2026-11-30, user decision): the image-did-not-start case is investigated only
+  if it recurs. The update paths and the recovery steps are in CLAUDE.md ("Flashing").
 
 ### Phase 1: live viewer (done 2026-11-30)
 

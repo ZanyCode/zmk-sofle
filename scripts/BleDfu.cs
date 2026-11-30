@@ -13,6 +13,14 @@
 // "right") and a halves file, the upload only goes ahead if the half found is that half: both
 // halves advertise the same name in update mode, so the halves file remembers each one's
 // Bluetooth address (one "ADDRESS=half" line each), confirmed by the user the first time.
+//
+// Every run writes a log to %LOCALAPPDATA%\zmk-sofle\logs\ble-<time>-<half>.log (the last
+// line of the output names it; the newest 50 are kept): the adapter, advertisements, link
+// parameters and their changes, every control write and notification with timestamps, and per
+// batch of image packets how long the writes and the receipt took. When the upload fails it adds
+// a post-mortem: link state, answers arriving late, whether the bootloader still answers a
+// plain GATT read, and whether it advertises again after the disconnect. See "Diagnosing a
+// stalled upload" in docs/management-app-plan.md.
 
 using System;
 using System.Collections.Concurrent;
@@ -62,11 +70,52 @@ public static class BleDfu {
     static GattCharacteristic packet;
     static readonly BlockingCollection<byte[]> notifications = new BlockingCollection<byte[]>();
 
+    // Diagnostics (see the header): the log, and where the upload was when it stopped.
+    static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+    static readonly object logGate = new object();
+    static StreamWriter log;
+    static string logPath = "";
+    static string phase = "starting";
+    static int sentBytes, confirmedBytes, notificationCount;
+    static double lastNotificationAt = -1;
+    static double phaseStartedAt, linkLostAt = -1;
+
+    // Put into the notification queue when the link drops: the bootloader's update session is
+    // gone then (Windows reconnects by itself, but to a bootloader that no longer expects us),
+    // so waiting for an answer is pointless.
+    static readonly byte[] LinkLost = new byte[0];
+
+    static void SetPhase(string name) {
+        phase = name;
+        phaseStartedAt = clock.Elapsed.TotalSeconds;
+    }
+
     public static int Main(string[] args) {
         if (args.Length < 1) {
             Console.Error.WriteLine("Usage: BleDfu.exe <package.zip> [scan seconds]");
             return 2;
         }
+        // Logs and messages with "1.5", not the user's "1,5" (also on the threads that run the
+        // Bluetooth event handlers).
+        System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+        Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+        OpenLog(args.Length > 3 && args[2] != "-" ? args[2] : "half");
+        Trace("args: " + string.Join(" ", args));
+        // Environment.OSVersion reports 6.2 to programs without a manifest.
+        Trace("windows build " + Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild", "?") +
+              "." + Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "UBR", "?"));
+        try {
+            return Run(args);
+        } finally {
+            Trace("exit, phase " + phase);
+            if (log != null) {
+                log.Dispose();
+                Console.WriteLine("Log: " + logPath);
+            }
+        }
+    }
+
+    static int Run(string[] args) {
         int scanSeconds = args.Length > 1 ? int.Parse(args[1]) : 60;
         // half and halves file come as a pair; "-" as the half skips the check.
         string half = args.Length > 3 && args[2] != "-" ? args[2] : "";
@@ -80,22 +129,27 @@ public static class BleDfu {
         try {
             byte[] image, init;
             ReadPackage(args[0], out image, out init);
-            Console.WriteLine("Firmware: " + image.Length / 1024 + " KB");
+            Say("Firmware: " + image.Length / 1024 + " KB");
+            Trace("image " + image.Length + " bytes, init packet " + init.Length + " bytes");
+            LogAdapter();
 
             ulong address;
             BluetoothAddressType addressType;
+            SetPhase("scanning");
             if (!Scan(scanSeconds, out address, out addressType)) {
-                Console.Error.WriteLine("No keyboard half in Bluetooth update mode found within " + scanSeconds + " s.");
+                SayError("No keyboard half in Bluetooth update mode found within " + scanSeconds + " s.");
                 return 1;
             }
             if (half.Length > 0 && !IsExpectedHalf(address, half, halvesFile)) {
                 return 3;
             }
             Upload(address, addressType, image, init);
+            SetPhase("done");
             return 0;
         } catch (Exception e) {
             Exception inner = e is AggregateException ? e.InnerException : e;
-            Console.Error.WriteLine("Failed: " + inner.Message);
+            SayError("Failed: " + inner.Message);
+            Trace("exception: " + inner);
             return 1;
         }
     }
@@ -120,7 +174,7 @@ public static class BleDfu {
                 Console.Error.WriteLine("(Wrongly remembered? Edit " + halvesFile + ".)");
                 return false;
             }
-            Console.WriteLine("Recognised as the " + half + " half.");
+            Say("Recognised as the " + half + " half.");
             return true;
         }
 
@@ -161,7 +215,7 @@ public static class BleDfu {
 
     // Finds the strongest device advertising the DFU service (the bootloader calls itself "AdaDFU").
     static bool Scan(int seconds, out ulong address, out BluetoothAddressType addressType) {
-        Console.WriteLine("Looking for a half in Bluetooth update mode ...");
+        Say("Looking for a half in Bluetooth update mode ...");
         object gate = new object();
         bool found = false;
         ulong bestAddress = 0;
@@ -169,6 +223,7 @@ public static class BleDfu {
         short bestRssi = short.MinValue;
         string bestName = "";
         DateTime firstSeen = DateTime.MaxValue;
+        HashSet<ulong> seen = new HashSet<ulong>();
 
         BluetoothLEAdvertisementWatcher watcher = new BluetoothLEAdvertisementWatcher();
         watcher.ScanningMode = BluetoothLEScanningMode.Active;
@@ -179,6 +234,10 @@ public static class BleDfu {
                 return;
             }
             lock (gate) {
+                if (seen.Add(e.BluetoothAddress)) {
+                    Trace("advertising: " + FormatAddress(e.BluetoothAddress) + " " + e.BluetoothAddressType + " \"" + name +
+                          "\" " + e.RawSignalStrengthInDBm + " dBm, " + e.AdvertisementType);
+                }
                 if (!found || e.RawSignalStrengthInDBm > bestRssi) {
                     if (!found) {
                         firstSeen = DateTime.Now;
@@ -209,7 +268,7 @@ public static class BleDfu {
         address = bestAddress;
         addressType = bestType;
         if (found) {
-            Console.WriteLine("Found " + (bestName.Length > 0 ? bestName : "DFU device") + " (" + FormatAddress(bestAddress) + ", " + bestRssi + " dBm)");
+            Say("Found " + (bestName.Length > 0 ? bestName : "DFU device") + " (" + FormatAddress(bestAddress) + ", " + bestRssi + " dBm)");
         }
         return found;
     }
@@ -220,19 +279,36 @@ public static class BleDfu {
     }
 
     static void Upload(ulong address, BluetoothAddressType addressType, byte[] image, byte[] init) {
+        SetPhase("connecting");
         BluetoothLEDevice device = Await(BluetoothLEDevice.FromBluetoothAddressAsync(address, addressType), "opening the device");
         if (device == null) {
             throw new Exception("Could not open the Bluetooth device.");
         }
-        IDisposable fastConnection = RequestFastConnection(device);
+        device.ConnectionStatusChanged += (d, o) => {
+            Trace("event: connection " + d.ConnectionStatus + " (phase " + phase + ")");
+            // Before the DFU starts a drop is harmless; at "activate" the bootloader resets on purpose.
+            if (d.ConnectionStatus == BluetoothConnectionStatus.Disconnected && linkLostAt < 0 &&
+                phase != "connecting" && phase != "activate" && phase != "done") {
+                linkLostAt = clock.Elapsed.TotalSeconds;
+                notifications.Add(LinkLost);
+            }
+        };
+        device.ConnectionParametersChanged += (d, o) => Trace("event: link parameters changed: " + LinkState(d));
+        device.ConnectionPhyChanged += (d, o) => Trace("event: PHY changed: " + LinkState(d));
+        // The link parameters this process asks Windows for (see RequestLink).
+        IDisposable linkRequest = null;
         GattSession session = null;
+        double started = clock.Elapsed.TotalSeconds;
         try {
             session = Await(GattSession.FromDeviceIdAsync(device.BluetoothDeviceId), "opening a GATT session");
+            session.SessionStatusChanged += (s, e) => Trace("event: GATT session " + e.Status + " (" + e.Error + ")");
+            session.MaxPduSizeChanged += (s, o) => Trace("event: max PDU size " + s.MaxPduSize);
             session.MaintainConnection = true;
 
             GattDeviceServicesResult services = null;
             for (int attempt = 1; attempt <= 3; attempt++) {
                 services = Await(device.GetGattServicesForUuidAsync(DfuService, BluetoothCacheMode.Uncached), "connecting");
+                Trace("DFU service lookup " + attempt + ": " + services.Status + ", " + services.Services.Count + " found");
                 if (services.Status == GattCommunicationStatus.Success && services.Services.Count > 0) {
                     break;
                 }
@@ -242,35 +318,60 @@ public static class BleDfu {
                 throw new Exception("Connected, but the DFU service was not found (" + services.Status + ").");
             }
             GattDeviceService service = services.Services[0];
-            string bootloaderVersion = ReadBootloaderVersion(device);
+            string bootloaderVersion = ReadBootloaderVersion(device, 30000);
             bool bigPackets = VersionAtLeast(bootloaderVersion, 0, 10);
-            Console.WriteLine("Bootloader " + (bootloaderVersion.Length > 0 ? bootloaderVersion : "version unknown"));
+            Say("Bootloader " + (bootloaderVersion.Length > 0 ? bootloaderVersion : "version unknown"));
             controlPoint = GetCharacteristic(service, ControlPointUuid);
             packet = GetCharacteristic(service, PacketUuid);
 
-            controlPoint.ValueChanged += (s, e) => notifications.Add(ToBytes(e.CharacteristicValue));
+            controlPoint.ValueChanged += (s, e) => {
+                byte[] value = ToBytes(e.CharacteristicValue);
+                lastNotificationAt = clock.Elapsed.TotalSeconds;
+                Interlocked.Increment(ref notificationCount);
+                // Receipts are logged by ExpectReceipt with their timing; everything else here.
+                if (value.Length == 0 || value[0] != OpPacketReceipt) {
+                    Trace("notification: " + Hex(value));
+                }
+                notifications.Add(value);
+            };
             Check(Await(controlPoint.WriteClientCharacteristicConfigurationDescriptorAsync(
                             GattClientCharacteristicConfigurationDescriptorValue.Notify), "enabling notifications"),
                   "enable notifications");
+            Trace("connected in " + Seconds(started) + ", " + LinkState(device) + ", max PDU " + session.MaxPduSize);
 
             // 1. Start: image type, then the sizes of SoftDevice, bootloader and application.
+            // The bootloader can go silent for over 2 s while it erases, longer than the 2 s
+            // supervision timeout of the default 15 ms link: the link drops and the update is lost
+            // (seen in about 1 of 7 uploads of the left half). PowerOptimized has 6 s; nothing is
+            // sent during the erase, so its long interval costs nothing.
+            SetPhase("slow link");
+            linkRequest = RequestLink(device, linkRequest, "PowerOptimized", BluetoothLEPreferredConnectionParameters.PowerOptimized, 6000);
+            SetPhase("erasing");
             WriteControl(OpStartDfu, ImageTypeApplication);
             byte[] sizes = new byte[12];
             BitConverter.GetBytes((uint)image.Length).CopyTo(sizes, 8);
             WritePacket(sizes);
-            Console.WriteLine("Erasing ...");
-            ExpectResponse(OpStartDfu, 60000);
+            Say("Erasing ...");
+            double erasing = clock.Elapsed.TotalSeconds;
+            ExpectResponse(OpStartDfu, 90000);
+            Say("Erased in " + (int)(clock.Elapsed.TotalSeconds - erasing) + " s.");
 
             // 2. Init packet (device type, CRC of the image, ...).
+            SetPhase("init packet");
             WriteControl(OpInitParams, 0x00);
             for (int i = 0; i < init.Length; i += PacketSize) {
                 WritePacket(Slice(init, i, Math.Min(PacketSize, init.Length - i)));
             }
             WriteControl(OpInitParams, 0x01);
             ExpectResponse(OpInitParams, 10000);
+            // Back to a fast link for the image (Windows' 15 ms preset).
+            SetPhase("fast link");
+            linkRequest = RequestLink(device, linkRequest, "ThroughputOptimized", BluetoothLEPreferredConnectionParameters.ThroughputOptimized, 6000);
+            Trace("max PDU " + session.MaxPduSize);
 
             // 3. The image, with a receipt every PacketsPerReceipt packets; the writes of one
             // receipt window are queued together instead of one by one (see ImagePacketSize).
+            SetPhase("image");
             int linkMax = Math.Max(PacketSize, Math.Min(244, (session.MaxPduSize - 3) / 4 * 4));
             int chunk = ImagePacketSize > 0 ? Math.Min(ImagePacketSize, linkMax)
                       : (bigPackets ? linkMax : PacketSize);
@@ -279,11 +380,14 @@ public static class BleDfu {
             }
             WriteControl(OpPacketReceiptRequest, (byte)PacketsPerReceipt, 0x00);
             WriteControl(OpReceiveImage);
-            Console.WriteLine("Uploading (" + chunk + "-byte packets, " + PacketsPerReceipt + " per receipt) ...");
-            DateTime started = DateTime.Now;
+            Say("Uploading (" + chunk + "-byte packets, " + PacketsPerReceipt + " per receipt) ...");
+            double uploadStarted = clock.Elapsed.TotalSeconds;
             int lastPercent = -1;
             int offset = 0;
+            int batch = 0;
+            List<double> receiptMs = new List<double>();
             while (offset < image.Length) {
+                double batchStarted = clock.Elapsed.TotalSeconds;
                 List<IAsyncOperation<GattCommunicationStatus>> writes = new List<IAsyncOperation<GattCommunicationStatus>>();
                 for (int i = 0; i < PacketsPerReceipt && offset < image.Length; i++) {
                     int length = Math.Min(chunk, image.Length - offset);
@@ -293,58 +397,237 @@ public static class BleDfu {
                 foreach (IAsyncOperation<GattCommunicationStatus> write in writes) {
                     Check(Await(write, "packet write"), "packet write");
                 }
+                sentBytes = offset;
+                double written = clock.Elapsed.TotalSeconds;
+                batch++;
                 if (writes.Count == PacketsPerReceipt && offset < image.Length) {
                     ExpectReceipt(offset);
+                    double ms = (clock.Elapsed.TotalSeconds - written) * 1000;
+                    receiptMs.Add(ms);
+                    Trace(string.Format("batch {0}: {1} bytes sent, writes {2:0} ms, receipt {3:0} ms", batch, offset,
+                                        (written - batchStarted) * 1000, ms));
+                } else {
+                    Trace(string.Format("batch {0}: {1} bytes sent, writes {2:0} ms, no receipt (last batch)", batch, offset,
+                                        (written - batchStarted) * 1000));
                 }
                 int percent = (int)(100L * offset / image.Length);
                 if (percent / 5 != lastPercent / 5) {
                     Console.Write("\r  " + percent + " %   ");
                     lastPercent = percent;
                 }
+                if (batch % 40 == 0) {
+                    Trace("link: " + LinkState(device));
+                }
             }
             Console.WriteLine();
+            SetPhase("image end");
             ExpectResponse(OpReceiveImage, 30000);
-            double seconds = Math.Max(0.1, (DateTime.Now - started).TotalSeconds);
-            Console.WriteLine("Uploaded in " + (int)seconds + " s (" + (int)(image.Length / 1024 / seconds) + " KB/s), checking ...");
+            double seconds = Math.Max(0.1, clock.Elapsed.TotalSeconds - uploadStarted);
+            Say("Uploaded in " + (int)seconds + " s (" + (int)(image.Length / 1024 / seconds) + " KB/s), checking ...");
+            if (receiptMs.Count > 0) {
+                Trace(string.Format("receipts: {0}, min {1:0} ms, average {2:0} ms, max {3:0} ms", receiptMs.Count,
+                                    receiptMs.Min(), receiptMs.Average(), receiptMs.Max()));
+            }
 
             // 4. Check the CRC, then start the new firmware.
+            SetPhase("validate");
             WriteControl(OpValidate);
             ExpectResponse(OpValidate, 30000);
+            SetPhase("activate");
             try {
                 WriteControl(OpActivateAndReset);
-            } catch (Exception) {
+            } catch (Exception e) {
                 // The bootloader resets right away; a write that reports the lost link is fine.
+                Trace("activate write: " + e.Message + " (expected, the bootloader resets)");
             }
-            Console.WriteLine("Done: the half restarts with the new firmware.");
+            Say("Done: the half restarts with the new firmware.");
+        } catch (Exception e) {
+            Exception inner = e is AggregateException ? e.InnerException : e;
+            Trace("FAILED in phase " + phase + ": " + inner.Message);
+            PostMortem(ref device, ref session, address);
+            throw;
         } finally {
-            if (fastConnection != null) {
-                fastConnection.Dispose();
+            if (linkRequest != null) {
+                linkRequest.Dispose();
             }
             if (session != null) {
                 session.Dispose();
             }
-            device.Dispose();
+            if (device != null) {
+                device.Dispose();
+            }
         }
+    }
+
+    // After a failure: what state is the link in, does the bootloader still answer, does it
+    // advertise again once we let go? Logged only; the result stays the failure.
+    static void PostMortem(ref BluetoothLEDevice device, ref GattSession session, ulong address) {
+        try {
+            Trace("post-mortem: phase " + phase + ", " + sentBytes + " bytes sent, " + confirmedBytes +
+                  " confirmed by receipts, " + notificationCount + " notifications, last one " +
+                  (lastNotificationAt < 0 ? "never" : Seconds(lastNotificationAt) + " ago") + ", link " +
+                  (linkLostAt < 0 ? "not lost" : "lost " + Seconds(linkLostAt) + " ago"));
+            Trace("post-mortem: connection " + device.ConnectionStatus + ", session " +
+                  (session != null ? session.SessionStatus.ToString() : "none") + ", " + LinkState(device));
+
+            // Late answers: the bootloader may only be slow (flash writes falling behind).
+            Say("Diagnosing (about 30 s) ...");
+            byte[] late;
+            int lateCount = 0;
+            DateTime until = DateTime.Now.AddSeconds(10);
+            while (notifications.TryTake(out late, Math.Max(0, (int)(until - DateTime.Now).TotalMilliseconds))) {
+                lateCount++;
+                Trace("post-mortem: late notification " + Hex(late));
+            }
+            Trace("post-mortem: " + lateCount + " notifications in the 10 s after the failure");
+
+            // A plain GATT read: answered means the bootloader's SoftDevice still runs and the
+            // link is up (only the DFU stopped); no answer means the link or the chip is gone.
+            double readStarted = clock.Elapsed.TotalSeconds;
+            string version = ReadBootloaderVersion(device, 5000);
+            Trace("post-mortem: GATT read " + (version.Length > 0 ? "answered in " + Seconds(readStarted) + " (" + version + ")" : "not answered within 5 s"));
+            Trace("post-mortem: connection " + device.ConnectionStatus + ", " + LinkState(device));
+        } catch (Exception e) {
+            Trace("post-mortem failed: " + e.Message);
+        }
+        // Advertising again needs the link closed: the caller disposes it, so watch from here,
+        // after releasing what this process holds.
+        try {
+            if (session != null) {
+                session.MaintainConnection = false;
+                session.Dispose();
+                session = null;
+            }
+            device.Dispose();
+            device = null;
+            WatchAdvertising(address, 15);
+        } catch (Exception e) {
+            Trace("post-mortem advertising check failed: " + e.Message);
+        }
+    }
+
+    static void WatchAdvertising(ulong address, int seconds) {
+        double started = clock.Elapsed.TotalSeconds;
+        double firstAt = -1;
+        int count = 0;
+        short rssi = 0;
+        object gate = new object();
+        BluetoothLEAdvertisementWatcher watcher = new BluetoothLEAdvertisementWatcher();
+        watcher.ScanningMode = BluetoothLEScanningMode.Active;
+        watcher.Received += (s, e) => {
+            if (e.BluetoothAddress != address) {
+                return;
+            }
+            lock (gate) {
+                if (firstAt < 0) {
+                    firstAt = clock.Elapsed.TotalSeconds;
+                }
+                count++;
+                rssi = e.RawSignalStrengthInDBm;
+            }
+        };
+        watcher.Start();
+        Thread.Sleep(seconds * 1000);
+        watcher.Stop();
+        lock (gate) {
+            Trace(firstAt < 0
+                ? "post-mortem: not advertising within " + seconds + " s after the disconnect (bootloader hung, or still connected)"
+                : "post-mortem: advertising again " + string.Format("{0:0.0}", firstAt - started) + " s after the disconnect (" + count + " adverts, " + rssi + " dBm): the bootloader is alive");
+        }
+    }
+
+    // Connection interval (ms), latency (events), supervision timeout (ms) and PHY; Windows 11.
+    static string LinkState(BluetoothLEDevice device) {
+        try {
+            BluetoothLEConnectionParameters p = device.GetConnectionParameters();
+            BluetoothLEConnectionPhy phy = device.GetConnectionPhy();
+            return string.Format("interval {0:0.00} ms, latency {1}, timeout {2} ms, PHY tx {3} rx {4}",
+                                 p.ConnectionInterval * 1.25, p.ConnectionLatency, p.LinkTimeout * 10,
+                                 PhyName(phy.TransmitInfo), PhyName(phy.ReceiveInfo));
+        } catch (Exception e) {
+            return "link state unavailable (" + e.Message + ")";
+        }
+    }
+
+    static string PhyName(BluetoothLEConnectionPhyInfo info) {
+        return info.IsUncoded2MPhy ? "2M" : info.IsCodedPhy ? "coded" : info.IsUncoded1MPhy ? "1M" : "?";
+    }
+
+    static void LogAdapter() {
+        try {
+            BluetoothAdapter adapter = Await(BluetoothAdapter.GetDefaultAsync(), "reading the Bluetooth adapter");
+            if (adapter == null) {
+                Trace("adapter: none");
+                return;
+            }
+            Trace("adapter: " + FormatAddress(adapter.BluetoothAddress) + ", LE " + adapter.IsLowEnergySupported +
+                  ", extended advertising " + adapter.IsExtendedAdvertisingSupported + ", " + adapter.DeviceId);
+        } catch (Exception e) {
+            Trace("adapter: unavailable (" + e.Message + ")");
+        }
+    }
+
+    static void OpenLog(string half) {
+        try {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "zmk-sofle", "logs");
+            Directory.CreateDirectory(dir);
+            foreach (FileInfo old in new DirectoryInfo(dir).GetFiles("ble-*.log").OrderByDescending(f => f.LastWriteTime).Skip(49)) {
+                old.Delete();
+            }
+            logPath = Path.Combine(dir, "ble-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + half + ".log");
+            log = new StreamWriter(logPath) { AutoFlush = true };
+            Trace("started " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+        } catch (Exception e) {
+            Console.Error.WriteLine("No log: " + e.Message);
+            log = null;
+        }
+    }
+
+    static void Trace(string message) {
+        lock (logGate) {
+            if (log != null) {
+                log.WriteLine(string.Format("{0,9:0.000}  {1}", clock.Elapsed.TotalSeconds, message));
+            }
+        }
+    }
+
+    static void Say(string message) {
+        Console.WriteLine(message);
+        Trace("> " + message);
+    }
+
+    static void SayError(string message) {
+        Console.Error.WriteLine(message);
+        Trace("> " + message);
+    }
+
+    static string Seconds(double since) {
+        return string.Format("{0:0.000} s", clock.Elapsed.TotalSeconds - since);
+    }
+
+    static string Hex(byte[] value) {
+        return BitConverter.ToString(value);
     }
 
     // Firmware revision string of the bootloader's Device Information service, e.g. "0.6.0 ...";
     // "" if it cannot be read.
-    static string ReadBootloaderVersion(BluetoothLEDevice device) {
+    static string ReadBootloaderVersion(BluetoothLEDevice device, int timeoutMs) {
         try {
-            GattDeviceServicesResult dis = Await(device.GetGattServicesForUuidAsync(DeviceInformationService, BluetoothCacheMode.Uncached), "reading device information");
+            GattDeviceServicesResult dis = Await(device.GetGattServicesForUuidAsync(DeviceInformationService, BluetoothCacheMode.Uncached), "reading device information", timeoutMs);
             if (dis.Status != GattCommunicationStatus.Success || dis.Services.Count == 0) {
                 return "";
             }
-            GattCharacteristicsResult chars = Await(dis.Services[0].GetCharacteristicsForUuidAsync(FirmwareRevisionUuid, BluetoothCacheMode.Uncached), "reading device information");
+            GattCharacteristicsResult chars = Await(dis.Services[0].GetCharacteristicsForUuidAsync(FirmwareRevisionUuid, BluetoothCacheMode.Uncached), "reading device information", timeoutMs);
             if (chars.Status != GattCommunicationStatus.Success || chars.Characteristics.Count == 0) {
                 return "";
             }
-            GattReadResult read = Await(chars.Characteristics[0].ReadValueAsync(BluetoothCacheMode.Uncached), "reading the bootloader version");
+            GattReadResult read = Await(chars.Characteristics[0].ReadValueAsync(BluetoothCacheMode.Uncached), "reading the bootloader version", timeoutMs);
             if (read.Status != GattCommunicationStatus.Success) {
                 return "";
             }
             return System.Text.Encoding.UTF8.GetString(ToBytes(read.Value)).Trim('\0', ' ');
-        } catch (Exception) {
+        } catch (Exception e) {
+            Trace("bootloader version read: " + e.Message);
             return "";
         }
     }
@@ -358,20 +641,41 @@ public static class BleDfu {
         return ma > major || (ma == major && mi >= minor);
     }
 
-    // Windows 11 can shorten the connection interval for bulk transfers; older versions keep
-    // their default (the upload still works, only slower).
-    static IDisposable RequestFastConnection(BluetoothLEDevice device) {
+    // Asks Windows (11) for one of its link parameter presets, replacing the previous request, and
+    // waits until the link runs with the preset's supervision timeout (the value that matters
+    // here). Returns the new request, which holds the preference until disposed; on failure the
+    // previous one, so the upload goes on with whatever the link has.
+    static IDisposable RequestLink(BluetoothLEDevice device, IDisposable previous, string name,
+                                   BluetoothLEPreferredConnectionParameters preset, int waitMs) {
+        double started = clock.Elapsed.TotalSeconds;
+        BluetoothLEPreferredConnectionParametersRequest request;
         try {
-            BluetoothLEPreferredConnectionParametersRequest request =
-                device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
-            if (request.Status != BluetoothLEPreferredConnectionParametersRequestStatus.Success) {
-                Console.WriteLine("Fast connection not granted (" + request.Status + ").");
-            }
-            return request;
+            request = device.RequestPreferredConnectionParameters(preset);
         } catch (Exception e) {
-            Console.WriteLine("Fast connection not available: " + e.Message);
-            return null;
+            Trace("link request " + name + ": not available (" + e.Message + ")");
+            return previous;
         }
+        Trace("link request " + name + ": " + request.Status);
+        if (request.Status != BluetoothLEPreferredConnectionParametersRequestStatus.Success) {
+            request.Dispose();
+            return previous;
+        }
+        if (previous != null) {
+            previous.Dispose();
+        }
+        while ((clock.Elapsed.TotalSeconds - started) * 1000 < waitMs) {
+            try {
+                if (device.GetConnectionParameters().LinkTimeout == preset.LinkTimeout) {
+                    Trace("link is " + name + " after " + Seconds(started) + ": " + LinkState(device));
+                    return request;
+                }
+            } catch (Exception) {
+                break;
+            }
+            Thread.Sleep(20);
+        }
+        Trace("link not " + name + " within " + waitMs + " ms: " + LinkState(device));
+        return request;
     }
 
     static GattCharacteristic GetCharacteristic(GattDeviceService service, Guid uuid) {
@@ -384,7 +688,10 @@ public static class BleDfu {
 
     static void WriteControl(params byte[] value) {
         string what = "control point write 0x" + value[0].ToString("X2");
-        Check(Await(controlPoint.WriteValueAsync(ToBuffer(value), GattWriteOption.WriteWithResponse), what), what);
+        double started = clock.Elapsed.TotalSeconds;
+        GattCommunicationStatus status = Await(controlPoint.WriteValueAsync(ToBuffer(value), GattWriteOption.WriteWithResponse), what);
+        Trace("control write " + Hex(value) + ": " + status + " in " + Seconds(started));
+        Check(status, what);
     }
 
     static void WritePacket(byte[] value) {
@@ -395,9 +702,13 @@ public static class BleDfu {
     // Waits for a WinRT operation. Completed is a plain delegate property, so no Thread.Sleep
     // polling (15 ms timer steps would make the thousands of packet writes very slow).
     static T Await<T>(IAsyncOperation<T> operation, string what) {
+        return Await(operation, what, 30000);
+    }
+
+    static T Await<T>(IAsyncOperation<T> operation, string what, int timeoutMs) {
         using (ManualResetEventSlim done = new ManualResetEventSlim(false)) {
             operation.Completed = (op, status) => done.Set();
-            if (!done.Wait(30000)) {
+            if (!done.Wait(timeoutMs)) {
                 operation.Cancel();
                 throw new TimeoutException("Timed out " + what + ".");
             }
@@ -426,7 +737,12 @@ public static class BleDfu {
     static byte[] Next(int timeoutMs, string waitingFor) {
         byte[] value;
         if (!notifications.TryTake(out value, timeoutMs)) {
+            Trace("timeout after " + timeoutMs + " ms waiting for " + waitingFor);
             throw new TimeoutException("No answer from the bootloader while waiting for " + waitingFor + ".");
+        }
+        if (value == LinkLost) {
+            throw new Exception("The Bluetooth link dropped " + string.Format("{0:0.0}", linkLostAt - phaseStartedAt) +
+                                " s into the " + phase + " step, while waiting for " + waitingFor + ".");
         }
         return value;
     }
@@ -441,6 +757,7 @@ public static class BleDfu {
                 return;
             }
             // Late packet receipts are harmless; anything else is unexpected but not fatal.
+            Trace("ignored while waiting for the answer to 0x" + request.ToString("X2") + ": " + Hex(n));
         }
     }
 
@@ -449,11 +766,13 @@ public static class BleDfu {
             byte[] n = Next(10000, "a packet receipt");
             if (n.Length >= 5 && n[0] == OpPacketReceipt) {
                 uint received = BitConverter.ToUInt32(n, 1);
+                confirmedBytes = (int)received;
                 if (received != sent) {
                     throw new Exception("The bootloader received " + received + " bytes, " + sent + " were sent.");
                 }
                 return;
             }
+            Trace("ignored while waiting for a receipt: " + Hex(n));
             if (n.Length >= 3 && n[0] == OpResponse && n[2] != 0x01) {
                 throw new Exception("The bootloader stopped the upload with code " + n[2] + " (" + ResponseText(n[2]) + ").");
             }

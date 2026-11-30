@@ -23,6 +23,8 @@ onto the NICENANO drive, then flash the firmware again by USB.
 The uploader (scripts\BleDfu.cs) is compiled on first use with the .NET Framework compiler
 that comes with Windows; nothing is downloaded.
 
+Without touching the keyboard: .\scripts\update.ps1 puts the halves into update mode itself.
+
 .EXAMPLE
 .\scripts\flash-ble.ps1                  # left half, then right half
 .\scripts\flash-ble.ps1 -Half right
@@ -41,7 +43,9 @@ param(
     [ValidateRange(0, 250)]
     [int]$PacketsPerReceipt = 0,
     [ValidateRange(0, 244)]
-    [int]$PacketSize = 0
+    [int]$PacketSize = 0,
+    # The half is already in update mode (scripts\update.ps1 put it there): no instructions.
+    [switch]$InUpdateMode
 )
 
 $ErrorActionPreference = "Stop"
@@ -85,12 +89,18 @@ function Send-Package([string]$Label, [string]$File, [string]$Which = "") {
         throw "$File not found. Run .\scripts\build.ps1 first."
     }
     Write-Host ""
-    Write-Host "== $Label" -ForegroundColor Cyan
-    Write-Host "Put it into Bluetooth update mode: hold both layer thumbs (right one first) and press its"
-    Write-Host "second key from the outside in the top row (1 on the left half, 0 on the right half)."
+    if (-not $InUpdateMode) {
+        Write-Host "== $Label" -ForegroundColor Cyan
+        Write-Host "Put it into Bluetooth update mode: hold both layer thumbs (right one first) and press its"
+        Write-Host "second key from the outside in the top row (1 on the left half, 0 on the right half)."
+    }
     # The uploader checks that the half it finds is $Which ("-": no check, see BleDfu.cs).
     if (-not $Which) { $Which = "-" }
+    # With "Stop", Windows PowerShell 5.1 turns the uploader's first stderr line into an error
+    # and kills it when the caller redirects output (then no post-mortem and no log path).
+    $ErrorActionPreference = "Continue"
     & $uploader (Resolve-Path $File).Path $TimeoutSeconds $Which $halvesFile $PacketsPerReceipt $PacketSize
+    $ErrorActionPreference = "Stop"
     if ($LASTEXITCODE -eq 3) {
         throw "$Label was not updated: wrong half. A half in update mode stays there: power it off and on to leave."
     }

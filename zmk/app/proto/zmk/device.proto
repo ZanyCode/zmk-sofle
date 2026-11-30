@@ -8,6 +8,9 @@ message Request {
     oneof request_type {
         bool get_info = 1;
         bool get_status = 2;
+        // Reboots a half into its bootloader to update it. The right half is reached through
+        // the left one, so reset it first.
+        UpdateModeRequest enter_update_mode = 3;
     }
 }
 
@@ -15,7 +18,32 @@ message Response {
     oneof response_type {
         Info get_info = 1;
         Status get_status = 2;
+        // Sent before the half reboots (the left half waits a moment for this).
+        UpdateModeResult enter_update_mode = 3;
     }
+}
+
+message UpdateModeRequest {
+    Side side = 1;
+    // true: the USB bootloader (&bootloader; NICENANO drive, takes a .uf2), for a half plugged
+    // into the computer that updates it. false: Bluetooth update mode (&ble_dfu, Adafruit
+    // nRF52 bootloader). The bootloader cannot do both: in Bluetooth mode it shows no drive,
+    // and a Bluetooth upload stalls while the half is on USB.
+    bool usb = 2;
+}
+
+enum Side {
+    SIDE_LEFT = 0;
+    SIDE_RIGHT = 1;
+}
+
+enum UpdateModeResult {
+    UPDATE_MODE_OK = 0;
+    // The right half is not connected to the left one (off or asleep).
+    UPDATE_MODE_NOT_CONNECTED = 1;
+    // The firmware has no matching reset behavior (&ble_dfu with magic 0xA8, &bootloader).
+    UPDATE_MODE_NOT_SUPPORTED = 2;
+    UPDATE_MODE_FAILED = 3;
 }
 
 message FirmwareVersion {
