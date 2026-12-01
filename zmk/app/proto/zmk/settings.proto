@@ -1,0 +1,120 @@
+// Device settings (local addition, phase 5): the runtime options config/*.conf sets, on both
+// halves (the left half sends them to the right one), the lighting state, and the Bluetooth
+// profiles. set_settings works at once and is kept by keymap save (discard and check include it;
+// core.reset_settings returns to the firmware's values). Lighting and profile changes are kept at
+// once, as with the keys that do the same.
+
+syntax = "proto3";
+
+package zmk.settings;
+
+message Request {
+    oneof request_type {
+        bool get_settings = 1;
+        Settings set_settings = 2;        // every field
+        Underglow set_underglow = 3;
+        Backlight set_backlight = 4;
+        bool get_profiles = 5;
+        uint32 select_profile = 6;        // index
+        uint32 clear_profile = 7;         // index: forgets the host paired on it
+        RenameProfile rename_profile = 8;
+        Output select_output = 9;
+    }
+}
+
+message Response {
+    oneof response_type {
+        GetSettingsResponse get_settings = 1;
+        SetResult set_settings = 2;
+        SetResult set_underglow = 3;
+        SetResult set_backlight = 4;
+        ProfilesResponse get_profiles = 5;
+        SetResult select_profile = 6;
+        SetResult clear_profile = 7;
+        SetResult rename_profile = 8;
+        SetResult select_output = 9;
+    }
+}
+
+enum SetResult {
+    SET_OK = 0;
+    SET_ERR_GENERIC = 1;
+    SET_ERR_INVALID = 2;          // a value out of range
+    SET_ERR_NOT_SUPPORTED = 3;    // the firmware lacks the feature (sleep, underglow, ...)
+}
+
+message Settings {
+    uint32 idle_seconds = 1;               // 0: never idle; else >= 5
+    uint32 sleep_minutes = 2;              // 0: never sleep; <= 1440
+    uint32 debounce_press_ms = 3;          // <= 100
+    uint32 debounce_release_ms = 4;
+    uint32 battery_interval_seconds = 5;   // 5 .. 3600
+    uint32 battery_bar_ms = 6;             // battery bar after start and idle; 0: none; <= 30000
+    bool underglow_off_idle = 7;
+    bool underglow_off_battery = 8;        // off without USB power
+    uint32 underglow_brightness_min = 9;   // percent; min <= max <= 100
+    uint32 underglow_brightness_max = 10;
+    uint32 underglow_hue_step = 11;        // what one press of a lighting key changes; 1 .. 180
+    uint32 underglow_saturation_step = 12; // 1 .. 100
+    uint32 underglow_brightness_step = 13;
+    bool backlight_off_idle = 14;
+    bool backlight_off_battery = 15;
+    uint32 backlight_brightness_step = 16;
+}
+
+message Features {
+    bool sleep = 1;
+    bool underglow = 2;
+    bool backlight = 3;
+    bool battery = 4;
+    bool split = 5;          // a right half that takes the settings
+    uint32 underglow_effects = 6;
+}
+
+message GetSettingsResponse {
+    Settings current = 1;
+    Settings defaults = 2;   // what the firmware was built with
+    Settings right = 3;      // the right half's values; absent: not connected or older firmware
+    Underglow underglow = 4; // absent: no underglow
+    Backlight backlight = 5; // absent: no backlight
+    Features features = 6;
+}
+
+message Underglow {
+    bool on = 1;
+    uint32 effect = 2;       // 0 solid, 1 breathe, 2 spectrum, 3 swirl
+    uint32 hue = 3;          // 0 .. 359
+    uint32 saturation = 4;   // percent
+    uint32 brightness = 5;   // percent of the allowed range
+    uint32 speed = 6;        // 1 .. 5
+}
+
+message Backlight {
+    bool on = 1;
+    uint32 brightness = 2;   // percent
+}
+
+enum Output {
+    OUTPUT_USB = 0;
+    OUTPUT_BLE = 1;
+}
+
+message Profile {
+    uint32 index = 1;
+    string name = 2;
+    bool paired = 3;
+    bool connected = 4;
+    string address = 5;
+}
+
+message ProfilesResponse {
+    repeated Profile profiles = 1;
+    uint32 active = 2;
+    Output output = 3;       // where typing goes when both are there
+    bool usb_ready = 4;      // a computer is connected over USB
+}
+
+message RenameProfile {
+    uint32 index = 1;
+    string name = 2;
+}

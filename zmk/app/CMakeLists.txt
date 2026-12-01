@@ -26,6 +26,7 @@ target_include_directories(app PRIVATE include)
 add_subdirectory(src/boot)
 target_sources(app PRIVATE src/stdlib.c)
 target_sources(app PRIVATE src/activity.c)
+target_sources(app PRIVATE src/device_config.c)
 target_sources(app PRIVATE src/behavior.c)
 target_sources_ifdef(CONFIG_ZMK_KSCAN_SIDEBAND_BEHAVIORS app PRIVATE src/kscan_sideband_behaviors.c)
 target_sources(app PRIVATE src/matrix_transform.c)
@@ -140,6 +141,7 @@ if (CONFIG_ZMK_STUDIO_RPC)
                         ${ZMK_PROTO_DIR}/zmk/device.proto
                         ${ZMK_PROTO_DIR}/zmk/live.proto
                         ${ZMK_PROTO_DIR}/zmk/combos.proto
+                        ${ZMK_PROTO_DIR}/zmk/settings.proto
   )
 
   target_include_directories(app PUBLIC ${CMAKE_CURRENT_BINARY_DIR})

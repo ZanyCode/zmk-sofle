@@ -22,3 +22,5 @@
 #define ZMK_SPLIT_BT_INPUT_EVENT_UUID ZMK_BT_SPLIT_UUID(0x00000006)
 // Local addition, numbered apart from upstream's: the peripheral's firmware commit (read only).
 #define ZMK_SPLIT_BT_FIRMWARE_COMMIT_UUID ZMK_BT_SPLIT_UUID(0x00000100)
+// Local addition: device settings (zmk/device_config.h), written by the central, read back.
+#define ZMK_SPLIT_BT_DEVICE_CONFIG_UUID ZMK_BT_SPLIT_UUID(0x00000101)

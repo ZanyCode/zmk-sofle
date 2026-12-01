@@ -6,9 +6,17 @@
 
 #include <zmk/debounce.h>
 
+int16_t zmk_debounce_override_press_ms = -1;
+int16_t zmk_debounce_override_release_ms = -1;
+
 static uint32_t get_threshold(const struct zmk_debounce_state *state,
                               const struct zmk_debounce_config *config) {
-    return state->pressed ? config->debounce_release_ms : config->debounce_press_ms;
+    if (state->pressed) {
+        int16_t ms = zmk_debounce_override_release_ms;
+        return ms >= 0 ? ms : config->debounce_release_ms;
+    }
+    int16_t ms = zmk_debounce_override_press_ms;
+    return ms >= 0 ? ms : config->debounce_press_ms;
 }
 
 static void increment_counter(struct zmk_debounce_state *state, const int elapsed_ms) {

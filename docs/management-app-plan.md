@@ -1,6 +1,6 @@
 # Management app: plan
 
-Status: approved 2026-11-30; Phases 0-4 done (see Progress); next: Phase 5. **Progress and next steps: see "Progress" at
+Status: approved 2026-11-30; Phases 0-5 done (see Progress); next: Phase 6. **Progress and next steps: see "Progress" at
 the end; update it whenever a step is done.**
 
 ## Goal
@@ -134,6 +134,65 @@ processors.
 ## Progress
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
+
+### Phase 5: device settings (2026-12-01)
+
+Firmware (`zmk/`):
+- `src/device_config.c` + `zmk/device_config.h` (both halves): one packed record
+  (`struct zmk_device_config`, 18 bytes) with the runtime .conf options: idle time, deep-sleep
+  time (0: never), debounce press/release, battery reading interval, battery bar duration,
+  underglow brightness range, the lighting keys' steps (hue, saturation, brightness, backlight) and
+  auto-off (idle, no USB power) for underglow and backlight. The Kconfig values are the defaults
+  (new `CONFIG_ZMK_RGB_UNDERGLOW_BATTERY_BAR_MS`, 5000). Applying only sets values the modules read
+  where they use them (`activity.c`, `rgb_underglow.c`, `backlight.c`, `battery.c`; debounce via
+  `zmk_debounce_override_*` in the debounce library), so it is safe from any thread and the
+  settings commit handler never waits. The auto-off listeners are always compiled; a runtime flag
+  decides switching off, switching back on always happens.
+- Central: changes work at once, keymap save / discard / check include them (`dcfg/cfg`, saved only
+  while it differs from the defaults), `core.reset_settings` resets them.
+- Right half: new split characteristic `ZMK_SPLIT_BT_DEVICE_CONFIG_UUID` (0x101, before the
+  firmware commit one): a type byte + record. The central reads it after connecting, writes the
+  config (with response) when it differs, once per change, and lighting state (without response).
+  The right half applies at once and saves itself (settings debounce), so it keeps the values on
+  its own. An older right half just lacks the characteristic.
+- Lighting state (on, effect, colour, brightness, speed; backlight on, brightness) set from the
+  app goes to both halves and is kept at once by each module, as with the lighting keys
+  (`zmk_rgb_underglow_get/apply_settings`, `zmk_backlight_get/apply_settings`).
+- Bluetooth: `zmk_ble_clear_profile`, `zmk_ble_set_profile_name` (any profile, saved at once).
+- Protocol: `settings.proto` (subsystem 9): `get_settings` (current, defaults, the right half's
+  copy, lighting, features), `set_settings`, `set_underglow`, `set_backlight`, `get_profiles`,
+  `select_profile`, `clear_profile`, `rename_profile`, `select_output`.
+- Left half: flash 340 KB (+6 KB), RAM 130 KB; right half 205 KB.
+
+App:
+- `pages/Device.svelte` (design canvas Device screen): Bluetooth profiles (use, rename, forget)
+  and where typing goes; power (idle, deep sleep, battery reading); typing (debounce); underglow
+  (on, effect, colour, saturation, brightness, speed; brightness range, off while idle / on
+  battery, battery bar, key steps); backlight; firmware versions, Export to `.conf`, Reset. A line
+  says whether the right half uses the same settings. Settings are undoable and saved with Save;
+  lighting and profiles are kept at once.
+- Export (`lib/exportConf.ts`, host `readConfFile` / `writeConfFile`): rewrites the options the
+  `.conf` sets in place, adds the others at the end only when they differ from the firmware's;
+  an unchanged keyboard leaves the file as it is. "Never sleep" has no .conf value (warning).
+- Mock: `lib/mockSettings.ts`. `pages/Upcoming.svelte` is gone.
+- CLI: five settings checks in `selftest`; `sofle settings [--set <json fields>] [--save]`.
+
+Not done from the design: mouse keys (pointing is off in this build), transmit power and NKRO
+(build-time only, see "Build-time only" above), snapshots and import.
+
+Verified on the keyboard (both halves updated over Bluetooth twice, the left half once more, no
+retry): selftest all passed (26 checks; a change, two changes back to back and the discard reach
+the right half; out-of-range values are refused); a saved change (idle 10 min, debounce 6 ms)
+survives a firmware update and restart of both halves. In the real app window: the Device page
+shows the keyboard's values and profile, changes through the page reach both halves, Save works
+(the test values are back at the firmware defaults and saved). In the mock: change, export in
+place and appended, discard. Found in review and fixed: a config write refused as busy (the
+previous one still on its way) was never retried, so the right half could miss the last of
+several quick changes.
+
+Tried by the user (2026-12-01): lighting and typing work.
+
+Next: Phase 6 (polish: firmware update button, docs, export round-trip test).
 
 ### Phase 4: combos and layer rules (2026-12-01)
 

@@ -250,6 +250,38 @@ void zmk_ble_clear_all_bonds(void) {
     update_advertising();
 };
 
+// Local additions (management app): forget or name any profile, not only the active one.
+int zmk_ble_clear_profile(uint8_t index) {
+    if (index >= ZMK_BLE_PROFILE_COUNT) {
+        return -EINVAL;
+    }
+    clear_profile_bond(index);
+    if (profiles[index].name[0]) {
+        zmk_ble_set_profile_name(index, "");
+    }
+    k_work_submit(&update_advertising_work);
+    return 0;
+}
+
+const char *zmk_ble_profile_name(uint8_t index) {
+    return index < ZMK_BLE_PROFILE_COUNT ? profiles[index].name : NULL;
+}
+
+int zmk_ble_set_profile_name(uint8_t index, const char *name) {
+    if (index >= ZMK_BLE_PROFILE_COUNT) {
+        return -EINVAL;
+    }
+    memset(profiles[index].name, 0, sizeof(profiles[index].name));
+    strncpy(profiles[index].name, name, sizeof(profiles[index].name) - 1);
+#if IS_ENABLED(CONFIG_SETTINGS)
+    char setting_name[17];
+    sprintf(setting_name, "ble/profiles/%d", index);
+    settings_save_one(setting_name, &profiles[index], sizeof(struct zmk_ble_profile));
+#endif
+    k_work_submit(&raise_profile_changed_event_work);
+    return 0;
+}
+
 int zmk_ble_active_profile_index(void) { return active_profile; }
 
 int zmk_ble_profile_index(const bt_addr_le_t *addr) {

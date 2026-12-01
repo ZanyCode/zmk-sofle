@@ -33,6 +33,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/pointing/input_split.h>
 #include <zmk/hid_indicators_types.h>
 #include <zmk/physical_layouts.h>
+#include <zmk/device_config.h>
 
 static int start_scanning(void);
 
@@ -63,6 +64,12 @@ struct peripheral_slot {
     uint16_t firmware_commit_handle;
     struct bt_gatt_read_params firmware_commit_read_params;
     char firmware_commit[25];
+    // Device settings (zmk/device_config.h): read once after connecting, then written on change.
+    uint16_t device_config_handle;
+    struct bt_gatt_read_params device_config_read_params;
+    struct bt_gatt_write_params device_config_write_params;
+    uint8_t device_config_write_buf[ZMK_DEVICE_CONFIG_MSG_MAX_LEN];
+    bool device_config_writing;
     uint8_t position_state[POSITION_STATE_DATA_LEN];
     uint8_t changed_positions[POSITION_STATE_DATA_LEN];
 };
@@ -221,6 +228,9 @@ int release_peripheral_slot(int index) {
     slot->selected_physical_layout_handle = 0;
     slot->firmware_commit_handle = 0;
     slot->firmware_commit[0] = '\0';
+    slot->device_config_handle = 0;
+    slot->device_config_writing = false;
+    zmk_device_config_on_peripheral_lost();
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
     slot->update_hid_indicators = 0;
 #endif // IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
@@ -260,6 +270,72 @@ static uint8_t split_central_firmware_commit_read_func(struct bt_conn *conn, uin
     LOG_DBG("Peripheral firmware commit: %s", slot->firmware_commit);
 
     return BT_GATT_ITER_STOP;
+}
+
+static uint8_t split_central_device_config_read_func(struct bt_conn *conn, uint8_t err,
+                                                     struct bt_gatt_read_params *params,
+                                                     const void *data, uint16_t length) {
+    if (err > 0 || !data) {
+        if (err > 0) {
+            LOG_WRN("Reading the peripheral's device settings failed (%u)", err);
+        }
+        return BT_GATT_ITER_STOP;
+    }
+    zmk_device_config_on_peripheral_read(data, length, true);
+    return BT_GATT_ITER_STOP;
+}
+
+static void split_central_device_config_write_func(struct bt_conn *conn, uint8_t err,
+                                                   struct bt_gatt_write_params *params) {
+    struct peripheral_slot *slot = peripheral_slot_for_conn(conn);
+    if (!slot) {
+        return;
+    }
+    slot->device_config_writing = false;
+    if (err) {
+        LOG_WRN("The peripheral refused the device settings (%u)", err);
+        return;
+    }
+    // Written with a response: the peripheral has these values now.
+    zmk_device_config_on_peripheral_read(slot->device_config_write_buf, params->length, false);
+}
+
+int zmk_split_bt_central_write_device_config(const uint8_t *msg, size_t len) {
+    if (len == 0 || len > ZMK_DEVICE_CONFIG_MSG_MAX_LEN) {
+        return -EINVAL;
+    }
+    int sent = 0, ret = -ENOTCONN;
+    for (int i = 0; i < ZMK_SPLIT_BLE_PERIPHERAL_COUNT; i++) {
+        struct peripheral_slot *slot = &peripherals[i];
+        if (slot->state != PERIPHERAL_SLOT_STATE_CONNECTED || !slot->device_config_handle ||
+            bt_conn_get_security(slot->conn) < BT_SECURITY_L2) {
+            continue;
+        }
+        if (msg[0] != ZMK_DEVICE_CONFIG_MSG_CONFIG) {
+            // Lighting: fire and forget, like the lighting keys' behaviors.
+            ret = bt_gatt_write_without_response(slot->conn, slot->device_config_handle, msg, len,
+                                                 false);
+        } else if (slot->device_config_writing) {
+            ret = -EBUSY;
+        } else {
+            memcpy(slot->device_config_write_buf, msg, len);
+            slot->device_config_write_params = (struct bt_gatt_write_params){
+                .func = split_central_device_config_write_func,
+                .handle = slot->device_config_handle,
+                .offset = 0,
+                .data = slot->device_config_write_buf,
+                .length = len,
+            };
+            ret = bt_gatt_write(slot->conn, &slot->device_config_write_params);
+            slot->device_config_writing = ret == 0;
+        }
+        if (ret == 0) {
+            sent++;
+        } else {
+            LOG_WRN("Sending device settings to the peripheral failed (%d)", ret);
+        }
+    }
+    return sent ? sent : ret;
 }
 
 int reserve_peripheral_slot(const bt_addr_le_t *addr) {
@@ -653,6 +729,15 @@ static uint8_t split_central_chrc_discovery_func(struct bt_conn *conn,
             LOG_DBG("Found select physical layout handle");
             slot->selected_physical_layout_handle = bt_gatt_attr_value_handle(attr);
             k_work_submit(&update_peripherals_selected_layouts_work);
+        } else if (!bt_uuid_cmp(((struct bt_gatt_chrc *)attr->user_data)->uuid,
+                                BT_UUID_DECLARE_128(ZMK_SPLIT_BT_DEVICE_CONFIG_UUID))) {
+            LOG_DBG("Found device settings handle");
+            slot->device_config_handle = bt_gatt_attr_value_handle(attr);
+            slot->device_config_read_params.func = split_central_device_config_read_func;
+            slot->device_config_read_params.handle_count = 1;
+            slot->device_config_read_params.single.handle = slot->device_config_handle;
+            slot->device_config_read_params.single.offset = 0;
+            bt_gatt_read(conn, &slot->device_config_read_params);
         } else if (!bt_uuid_cmp(((struct bt_gatt_chrc *)attr->user_data)->uuid,
                                 BT_UUID_DECLARE_128(ZMK_SPLIT_BT_FIRMWARE_COMMIT_UUID))) {
             LOG_DBG("Found firmware commit handle");

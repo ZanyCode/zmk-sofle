@@ -26,6 +26,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/split/bluetooth/uuid.h>
 #include <zmk/split/bluetooth/service.h>
 #include <zmk/firmware_version.h>
+#include <zmk/device_config.h>
 
 #include "peripheral.h"
 
@@ -108,6 +109,30 @@ static ssize_t split_svc_firmware_commit(struct bt_conn *conn, const struct bt_g
                                          void *buf, uint16_t len, uint16_t offset) {
     const char *commit = zmk_firmware_commit();
     return bt_gatt_attr_read(conn, attrs, buf, len, offset, commit, strlen(commit));
+}
+
+static ssize_t split_svc_device_config_read(struct bt_conn *conn, const struct bt_gatt_attr *attrs,
+                                            void *buf, uint16_t len, uint16_t offset) {
+    uint8_t msg[ZMK_DEVICE_CONFIG_MSG_MAX_LEN];
+    size_t n = zmk_device_config_encode(msg, sizeof(msg));
+    return bt_gatt_attr_read(conn, attrs, buf, len, offset, msg, n);
+}
+
+static ssize_t split_svc_device_config_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                                             const void *buf, uint16_t len, uint16_t offset,
+                                             uint8_t flags) {
+    if (offset != 0) {
+        return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+    }
+    if (len > ZMK_DEVICE_CONFIG_MSG_MAX_LEN) {
+        return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+    }
+    int ret = zmk_device_config_receive(buf, len);
+    if (ret < 0) {
+        LOG_WRN("Device settings refused (%d)", ret);
+        return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+    }
+    return len;
 }
 
 static uint8_t selected_phys_layout = 0;
@@ -213,6 +238,11 @@ BT_GATT_SERVICE_DEFINE(
                            BT_GATT_PERM_WRITE_ENCRYPT | BT_GATT_PERM_READ_ENCRYPT,
                            split_svc_get_selected_phys_layout, split_svc_select_phys_layout,
                            NULL),
+    // Before the firmware commit: the central stops discovering when it has found that one.
+    BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(ZMK_SPLIT_BT_DEVICE_CONFIG_UUID),
+                           BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE | BT_GATT_CHRC_WRITE_WITHOUT_RESP,
+                           BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT,
+                           split_svc_device_config_read, split_svc_device_config_write, NULL),
     // Last, so the attribute indexes used for notifications above stay the same.
     BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(ZMK_SPLIT_BT_FIRMWARE_COMMIT_UUID),
                            BT_GATT_CHRC_READ, BT_GATT_PERM_READ_ENCRYPT, split_svc_firmware_commit,

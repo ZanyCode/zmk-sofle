@@ -15,6 +15,7 @@
 
 #include <zmk/activity.h>
 #include <zmk/backlight.h>
+#include <zmk/device_config.h>
 #include <zmk/usb.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/activity_state_changed.h>
@@ -115,7 +116,7 @@ static int zmk_backlight_update_and_save(void) {
 }
 
 int zmk_backlight_on(void) {
-    state.brightness = MAX(state.brightness, CONFIG_ZMK_BACKLIGHT_BRT_STEP);
+    state.brightness = MAX(state.brightness, zmk_device_config()->backlight_brt_step);
     state.on = true;
     return zmk_backlight_update_and_save();
 }
@@ -138,7 +139,7 @@ int zmk_backlight_set_brt(uint8_t brightness) {
 uint8_t zmk_backlight_get_brt(void) { return state.on ? state.brightness : 0; }
 
 uint8_t zmk_backlight_calc_brt(int direction) {
-    int brt = state.brightness + (direction * CONFIG_ZMK_BACKLIGHT_BRT_STEP);
+    int brt = state.brightness + (direction * zmk_device_config()->backlight_brt_step);
     return CLAMP(brt, 0, BRT_MAX);
 }
 
@@ -150,7 +151,20 @@ uint8_t zmk_backlight_calc_brt_cycle(void) {
     }
 }
 
-#if IS_ENABLED(CONFIG_ZMK_BACKLIGHT_AUTO_OFF_IDLE) || IS_ENABLED(CONFIG_ZMK_BACKLIGHT_AUTO_OFF_USB)
+int zmk_backlight_get_settings(struct zmk_backlight_settings *out) {
+    *out = (struct zmk_backlight_settings){.brightness = state.brightness, .on = state.on};
+    return 0;
+}
+
+int zmk_backlight_apply_settings(const struct zmk_backlight_settings *s) {
+    if (s->brightness > BRT_MAX) {
+        return -EINVAL;
+    }
+    state.brightness = s->brightness;
+    state.on = s->on;
+    return zmk_backlight_update_and_save();
+}
+
 static int backlight_auto_state(bool *prev_state, bool new_state) {
     if (state.on == new_state) {
         return 0;
@@ -160,19 +174,28 @@ static int backlight_auto_state(bool *prev_state, bool new_state) {
     return zmk_backlight_update();
 }
 
+// Switching off follows the device settings (off while idle, off without USB power); switching
+// back on always happens.
 static int backlight_event_listener(const zmk_event_t *eh) {
+    const uint8_t flags = zmk_device_config()->flags;
 
-#if IS_ENABLED(CONFIG_ZMK_BACKLIGHT_AUTO_OFF_IDLE)
     if (as_zmk_activity_state_changed(eh)) {
         static bool prev_state = false;
-        return backlight_auto_state(&prev_state, zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE);
+        bool awake = zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE;
+        if (!awake && !(flags & ZMK_DCFG_BACKLIGHT_OFF_IDLE)) {
+            return 0;
+        }
+        return backlight_auto_state(&prev_state, awake);
     }
-#endif
 
-#if IS_ENABLED(CONFIG_ZMK_BACKLIGHT_AUTO_OFF_USB)
+#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
     if (as_zmk_usb_conn_state_changed(eh)) {
         static bool prev_state = false;
-        return backlight_auto_state(&prev_state, zmk_usb_is_powered());
+        bool powered = zmk_usb_is_powered();
+        if (!powered && !(flags & ZMK_DCFG_BACKLIGHT_OFF_USB)) {
+            return 0;
+        }
+        return backlight_auto_state(&prev_state, powered);
     }
 #endif
 
@@ -180,14 +203,9 @@ static int backlight_event_listener(const zmk_event_t *eh) {
 }
 
 ZMK_LISTENER(backlight, backlight_event_listener);
-#endif // IS_ENABLED(CONFIG_ZMK_BACKLIGHT_AUTO_OFF_IDLE) ||
-       // IS_ENABLED(CONFIG_ZMK_BACKLIGHT_AUTO_OFF_USB)
-
-#if IS_ENABLED(CONFIG_ZMK_BACKLIGHT_AUTO_OFF_IDLE)
 ZMK_SUBSCRIPTION(backlight, zmk_activity_state_changed);
-#endif
 
-#if IS_ENABLED(CONFIG_ZMK_BACKLIGHT_AUTO_OFF_USB)
+#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
 ZMK_SUBSCRIPTION(backlight, zmk_usb_conn_state_changed);
 #endif
 

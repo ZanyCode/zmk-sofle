@@ -21,6 +21,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/events/activity_state_changed.h>
 #include <zmk/activity.h>
 #include <zmk/workqueue.h>
+#include <zmk/device_config.h>
 
 static uint8_t last_state_of_charge = 0;
 
@@ -137,7 +138,14 @@ K_TIMER_DEFINE(battery_timer, zmk_battery_timer, NULL);
 
 static void zmk_battery_start_reporting() {
     if (device_is_ready(battery)) {
-        k_timer_start(&battery_timer, K_NO_WAIT, K_SECONDS(CONFIG_ZMK_BATTERY_REPORT_INTERVAL));
+        k_timer_start(&battery_timer, K_NO_WAIT, K_SECONDS(zmk_device_config()->battery_interval_s));
+    }
+}
+
+// Local addition (device settings): restarts the readings with the interval in effect now.
+void zmk_battery_interval_changed(void) {
+    if (zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE) {
+        zmk_battery_start_reporting();
     }
 }
 

@@ -7,7 +7,7 @@
   import Macros from "./pages/Macros.svelte";
   import Combos from "./pages/Combos.svelte";
   import Overview from "./pages/Overview.svelte";
-  import Upcoming from "./pages/Upcoming.svelte";
+  import Device from "./pages/Device.svelte";
   import type { ConnectionPreference } from "./lib/types";
 
   let page = $state<Page>("overview");
@@ -56,17 +56,7 @@
       {:else if page === "combos"}
         <Combos />
       {:else}
-        <Upcoming
-          title="Device"
-          phase="Phase 5"
-          points={[
-            "name and clear Bluetooth profiles, choose where typing goes",
-            "idle and deep-sleep times, debounce",
-            "underglow and backlight: effect, colour, brightness, when they switch off",
-            "mouse-key speeds",
-            "export everything as ZMK files, snapshots, reset to the firmware's defaults",
-          ]}
-        />
+        <Device />
       {/if}
     </div>
   </main>

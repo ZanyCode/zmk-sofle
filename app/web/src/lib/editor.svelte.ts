@@ -4,7 +4,7 @@
 // Layers are referred to by id (stable), not by their position in the list.
 
 import { keyboard } from "./keyboard.svelte";
-import type { BehaviorConfig, BehaviorDetails, Binding, Combo, CombosResult, ConditionalLayer, KeymapRequest, KeymapResponse, Layer } from "./types";
+import type { BehaviorConfig, BehaviorDetails, Binding, Combo, CombosResult, ConditionalLayer, KeymapRequest, KeymapResponse, Layer, Settings, SettingsResult } from "./types";
 import { usesOf } from "./behaviors";
 
 interface Op {
@@ -350,6 +350,27 @@ class Editor {
     });
   }
 
+  // ---- Device settings ----
+
+  /** New device settings (both halves; one undo step). */
+  setSettings(settings: Settings, label = "Change setting") {
+    return this.#run(async () => {
+      const current = keyboard.settings?.current;
+      if (!current) throw new Error("This firmware has no device settings.");
+      const before = { ...current };
+      const after = { ...settings };
+      if (JSON.stringify(before) === JSON.stringify(after)) return;
+      await this.#applySettings(after);
+      this.#push({ label, undo: () => this.#applySettings(before), redo: () => this.#applySettings(after) });
+    });
+  }
+
+  async #applySettings(settings: Settings) {
+    const r: SettingsResult | undefined = (await keyboard.rpc({ settings: { setSettings: settings } })).settings?.setSettings;
+    if (r !== "SET_OK") throw new Error(r === "SET_ERR_INVALID" ? "The keyboard refused a value out of range." : r === "SET_ERR_NOT_SUPPORTED" ? "The firmware does not have this feature." : `The keyboard refused the settings (${r ?? "no answer"}).`);
+    if (keyboard.settings) keyboard.settings = { ...keyboard.settings, current: { ...settings } };
+  }
+
   undo() {
     return this.#run(async () => {
       const op = this.#undo.at(-1);
@@ -440,6 +461,7 @@ class Editor {
     for (const b of [...keyboard.behaviors.values()]) if (b.configurable) await keyboard.refreshBehavior(b.id);
     await keyboard.loadConfigs();
     await keyboard.loadCombos();
+    await keyboard.loadSettings();
     keyboard.unsaved = !!(await this.#keymap({ checkUnsavedChanges: true })).checkUnsavedChanges;
     this.clearHistory();
   }

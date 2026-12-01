@@ -12,6 +12,7 @@ import type {
   ConnectionPreference,
   DeviceInfo,
   DeviceStatus,
+  GetSettingsResponse,
   Keymap,
   KeyboardLayoutInfo,
   Notification,
@@ -43,6 +44,8 @@ class Keyboard {
   combos = $state<Map<number, Combo>>(new Map());
   rules = $state<ConditionalLayer[]>([]);
   combosInfo = $state<CombosInfo | null>(null);
+  /** Device settings, lighting, right half's copy; null: firmware without them. */
+  settings = $state<GetSettingsResponse | null>(null);
   loadingKeymap = $state(false);
   /** The keyboard has keymap changes that are not saved to its flash yet. */
   unsaved = $state(false);
@@ -140,6 +143,7 @@ class Keyboard {
       for (const layer of keymap?.layers ?? []) layer.sensorBindings ??= [];
       this.keymap = keymap;
       await this.loadCombos();
+      await this.loadSettings();
       this.unsaved =!!(await this.rpc({ keymap: { checkUnsavedChanges: true } })).keymap?.checkUnsavedChanges;
     } finally {
       this.loadingKeymap = false;
@@ -181,6 +185,15 @@ class Keyboard {
     this.combos = combos;
     this.rules = info.conditionalLayers;
     this.combosInfo = info;
+  }
+
+  /** Device settings. Firmware before phase 5 has none: settings stays null. */
+  async loadSettings() {
+    try {
+      this.settings = (await this.rpc({ settings: { getSettings: true } })).settings?.getSettings ?? null;
+    } catch {
+      this.settings = null;
+    }
   }
 
   /** Re-reads one behavior's details (name, in use, customized) after a change. */

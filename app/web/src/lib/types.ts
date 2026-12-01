@@ -317,6 +317,111 @@ export interface CombosResponse {
   setConditionalLayers?: CombosResult;
 }
 
+// ---- Device settings (zmk/settings.proto) ----
+
+/** zmk.settings.Settings: the runtime .conf options, the same on both halves. */
+export interface Settings {
+  /** 0: never. */
+  idleSeconds: number;
+  /** 0: never. */
+  sleepMinutes: number;
+  debouncePressMs: number;
+  debounceReleaseMs: number;
+  batteryIntervalSeconds: number;
+  /** 0: no battery bar. */
+  batteryBarMs: number;
+  underglowOffIdle: boolean;
+  /** Off without USB power. */
+  underglowOffBattery: boolean;
+  underglowBrightnessMin: number;
+  underglowBrightnessMax: number;
+  underglowHueStep: number;
+  underglowSaturationStep: number;
+  underglowBrightnessStep: number;
+  backlightOffIdle: boolean;
+  backlightOffBattery: boolean;
+  backlightBrightnessStep: number;
+}
+
+export interface Underglow {
+  on: boolean;
+  /** 0 solid, 1 breathe, 2 spectrum, 3 swirl. */
+  effect: number;
+  hue: number;
+  saturation: number;
+  brightness: number;
+  /** 1 .. 5. */
+  speed: number;
+}
+
+export interface Backlight {
+  on: boolean;
+  brightness: number;
+}
+
+export interface SettingsFeatures {
+  sleep: boolean;
+  underglow: boolean;
+  backlight: boolean;
+  battery: boolean;
+  split: boolean;
+  underglowEffects: number;
+}
+
+export interface GetSettingsResponse {
+  current: Settings;
+  defaults: Settings;
+  /** Absent: right half not connected, or firmware without settings. */
+  right?: Settings;
+  underglow?: Underglow;
+  backlight?: Backlight;
+  features: SettingsFeatures;
+}
+
+/** zmk.settings.Output (the device subsystem has its own Output with OUTPUT_NONE). */
+export type SettingsOutput = "OUTPUT_USB" | "OUTPUT_BLE";
+
+export interface Profile {
+  index: number;
+  name: string;
+  paired: boolean;
+  connected: boolean;
+  address: string;
+}
+
+export interface ProfilesResponse {
+  profiles: Profile[];
+  active: number;
+  output: SettingsOutput;
+  usbReady: boolean;
+}
+
+export type SettingsResult = "SET_OK" | "SET_ERR_GENERIC" | "SET_ERR_INVALID" | "SET_ERR_NOT_SUPPORTED";
+
+export interface SettingsRequest {
+  getSettings?: boolean;
+  setSettings?: Settings;
+  setUnderglow?: Underglow;
+  setBacklight?: Backlight;
+  getProfiles?: boolean;
+  selectProfile?: number;
+  clearProfile?: number;
+  renameProfile?: { index: number; name: string };
+  selectOutput?: SettingsOutput;
+}
+
+export interface SettingsResponse {
+  getSettings?: GetSettingsResponse;
+  setSettings?: SettingsResult;
+  setUnderglow?: SettingsResult;
+  setBacklight?: SettingsResult;
+  getProfiles?: ProfilesResponse;
+  selectProfile?: SettingsResult;
+  clearProfile?: SettingsResult;
+  renameProfile?: SettingsResult;
+  selectOutput?: SettingsResult;
+}
+
 /** zmk.studio.Request without request_id (the host assigns it). */
 export interface Request {
   core?: { resetSettings?: boolean };
@@ -325,6 +430,7 @@ export interface Request {
   behaviors?: BehaviorsRequest;
   live?: { subscribe?: boolean };
   combos?: CombosRequest;
+  settings?: SettingsRequest;
 }
 
 /** zmk.studio.RequestResponse. */
@@ -336,6 +442,7 @@ export interface RequestResponse {
   behaviors?: BehaviorsResponse;
   live?: { subscribe?: { activeLayers: number } };
   combos?: CombosResponse;
+  settings?: SettingsResponse;
 }
 
 /** zmk.studio.Notification. */

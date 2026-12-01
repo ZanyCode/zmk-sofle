@@ -27,6 +27,13 @@ struct zmk_debounce_config {
 };
 
 /**
+ * Debounce times set at runtime (local addition, management app): when >= 0 they replace every
+ * driver's debounce_press_ms / debounce_release_ms. -1 (the default) keeps the driver's values.
+ */
+extern int16_t zmk_debounce_override_press_ms;
+extern int16_t zmk_debounce_override_release_ms;
+
+/**
  * Debounces one switch.
  *
  * @param state The state for the switch to debounce.

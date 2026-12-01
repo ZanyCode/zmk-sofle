@@ -16,7 +16,8 @@ namespace SofleManager;
 /// rpc { request: zmk.studio.Request as protobuf JSON } -> zmk.studio.RequestResponse as JSON;
 /// keyboardLayout -> KeyboardLayoutInfo (characters of the active Windows layout by HID usage);
 /// readKeymapFile -> { path, text } (the repo's config/*.keymap, for Export);
-/// writeKeymapFile { text } -> { path } (writes that same file).
+/// writeKeymapFile { text } -> { path } (writes that same file);
+/// readConfFile / writeConfFile: the same for config/*.conf (device settings export).
 /// Events: disconnected { reason }; notification (zmk.studio.Notification as JSON);
 /// keyboardLayoutChanged (KeyboardLayoutInfo).
 /// </summary>
@@ -50,6 +51,8 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
                 "keyboardLayout" => KeyboardLayoutJson(WindowsKeyboardLayout.Current()),
                 "readKeymapFile" => ReadKeymapFile(),
                 "writeKeymapFile" => WriteKeymapFile(parameters),
+                "readConfFile" => ReadConfigFile(".conf"),
+                "writeConfFile" => WriteConfigFile(".conf", parameters),
                 _ => throw new RpcException($"Unknown method '{method}'."),
             };
             Post(writer =>
@@ -120,7 +123,11 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
 
     /// <summary>The keymap file of the repo the app runs from (found upwards from the app and the
     /// working directory: a folder with build.yaml and config/*.keymap).</summary>
-    private static string FindKeymapFile()
+    private static string FindKeymapFile() => FindConfigFile(".keymap");
+
+    /// <summary>config/eyelash_sofle&lt;extension&gt; (else the first config/*&lt;extension&gt;) of the repo
+    /// the app runs from.</summary>
+    private static string FindConfigFile(string extension)
     {
         foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
         {
@@ -128,12 +135,26 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
             {
                 var config = Path.Combine(dir.FullName, "config");
                 if (!File.Exists(Path.Combine(dir.FullName, "build.yaml")) || !Directory.Exists(config)) continue;
-                var files = Directory.GetFiles(config, "*.keymap");
-                var file = files.FirstOrDefault(f => Path.GetFileName(f) == "eyelash_sofle.keymap") ?? files.FirstOrDefault();
+                var files = Directory.GetFiles(config, "*" + extension);
+                var file = files.FirstOrDefault(f => Path.GetFileName(f) == "eyelash_sofle" + extension) ?? files.FirstOrDefault();
                 if (file != null) return file;
             }
         }
-        throw new RpcException("No keymap file found: the app must run from the zmk-sofle repo (config/*.keymap next to build.yaml).");
+        throw new RpcException($"No {extension} file found: the app must run from the zmk-sofle repo (config/*{extension} next to build.yaml).");
+    }
+
+    private static string ReadConfigFile(string extension)
+    {
+        var path = FindConfigFile(extension);
+        return JsonSerializer.Serialize(new { path, text = File.ReadAllText(path) });
+    }
+
+    private static string WriteConfigFile(string extension, JsonElement parameters)
+    {
+        var path = FindConfigFile(extension);
+        string text = parameters.GetProperty("text").GetString() ?? throw new RpcException("No text.");
+        File.WriteAllText(path, text, new UTF8Encoding(false));
+        return JsonSerializer.Serialize(new { path });
     }
 
     private static string ReadKeymapFile()

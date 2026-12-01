@@ -1,0 +1,4 @@
+zmk.settings.Profile.name max_size:15
+zmk.settings.Profile.address max_size:18
+zmk.settings.ProfilesResponse.profiles max_count:8
+zmk.settings.RenameProfile.name max_size:15

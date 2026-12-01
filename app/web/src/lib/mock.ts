@@ -5,8 +5,10 @@
 import type { Host } from "./host";
 import eurkey from "./eurkey.json";
 import keymapFile from "../../../../config/eyelash_sofle.keymap?raw";
+import confFile from "../../../../config/eyelash_sofle.conf?raw";
 import { EXTRA_BEHAVIORS, createMockConfigs } from "./mockBehaviors";
 import { createMockCombos } from "./mockCombos";
+import { createMockSettings } from "./mockSettings";
 import type {
   BehaviorDetails,
   DeviceInfo,
@@ -246,6 +248,7 @@ let mockKeymap = resetKeymap;
 const mockConfigs = createMockConfigs();
 const ALL_BEHAVIORS = [...BEHAVIORS, ...EXTRA_BEHAVIORS];
 const mockCombos = createMockCombos(5, (id) => ALL_BEHAVIORS.some((b) => b.id === id));
+const mockSettings = createMockSettings();
 
 export function createMockHost(): Host {
   const handlers = new Map<string, ((data: unknown) => void)[]>();
@@ -288,7 +291,8 @@ export function createMockHost(): Host {
     async call<T>(method: string, params?: unknown): Promise<T> {
       if (method === "keyboardLayout") return eurkey as KeyboardLayoutInfo as T;
       if (method === "readKeymapFile") return { path: "config/eyelash_sofle.keymap (mock: the repo's file)", text: keymapFile } as T;
-      if (method === "writeKeymapFile") {
+      if (method === "readConfFile") return { path: "config/eyelash_sofle.conf (mock: the repo's file)", text: confFile } as T;
+      if (method === "writeConfFile" || method === "writeKeymapFile") {
         console.log((params as { text: string }).text);
         return { path: "the browser console (mock)" } as T;
       }
@@ -314,23 +318,30 @@ export function createMockHost(): Host {
             mockKeymap = resetKeymap;
             mockConfigs.reset();
             mockCombos.reset();
+            mockSettings.reset();
             return { requestId: 0, core: { resetSettings: true } } as T;
           }
           if (req.keymap?.saveChanges) {
             mockConfigs.save();
             mockCombos.save();
+            mockSettings.save();
           }
           if (req.keymap?.discardChanges) {
             mockConfigs.discard();
             mockCombos.discard();
+            mockSettings.discard();
           }
           if (req.keymap?.checkUnsavedChanges) {
             const answer = mockKeymap(req.keymap) as { checkUnsavedChanges: boolean };
-            return { requestId: 0, keymap: { checkUnsavedChanges: answer.checkUnsavedChanges || mockConfigs.unsaved || mockCombos.unsaved } } as T;
+            return { requestId: 0, keymap: { checkUnsavedChanges: answer.checkUnsavedChanges || mockConfigs.unsaved || mockCombos.unsaved || mockSettings.unsaved } } as T;
           }
           if (req.combos) {
             const unsaved = () => setTimeout(() => emit("notification", { keymap: { unsavedChangesStatusChanged: true } }), 0);
             return { requestId: 0, combos: mockCombos.handle(req.combos, unsaved) } as T;
+          }
+          if (req.settings) {
+            const unsaved = () => setTimeout(() => emit("notification", { keymap: { unsavedChangesStatusChanged: true } }), 0);
+            return { requestId: 0, settings: mockSettings.handle(req.settings, unsaved) } as T;
           }
           if (req.keymap && !req.keymap.getPhysicalLayouts) {
             const answer = mockKeymap(req.keymap);

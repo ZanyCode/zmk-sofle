@@ -1,6 +1,6 @@
 ﻿using SofleManager.Core;
 
-// sofle [info [--json]|status|keymap [--json]|live|selftest|behavior <label> ...|combos ...|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
+// sofle [info [--json]|status|keymap [--json]|live|selftest|behavior <label> ...|combos ...|settings ...|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
 var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "info";
 if (command == "chars")
 {
@@ -41,10 +41,12 @@ try
             return await SelfTest(client);
         case "combos":
             return await CombosCommand(client, args);
+        case "settings":
+            return await SettingsCommand(client, args);
         case "behavior":
             return await BehaviorCommand(client, args);
         default:
-            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, behavior, combos, chars or update-mode.");
+            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, behavior, combos, settings, chars or update-mode.");
             return 2;
     }
     return 0;
@@ -176,6 +178,54 @@ static async Task<int> CombosCommand(RpcClient client, string[] args)
         Console.WriteLine(Google.Protobuf.JsonFormatter.Default.Format((await Call(new Zmk.Combos.Request { GetCombo = s })).GetCombo));
     foreach (var rule in info.ConditionalLayers)
         Console.WriteLine($"rule: {Google.Protobuf.JsonFormatter.Default.Format(rule)}");
+    return 0;
+}
+
+// sofle settings [--set <Settings fields as JSON>] [--save]
+// Shows the device settings (both halves), lighting and Bluetooth profiles; --set changes the
+// given fields (the others stay), --save keeps the change.
+static async Task<int> SettingsCommand(RpcClient client, string[] args)
+{
+    async Task<Zmk.Settings.Response> Call(Zmk.Settings.Request r) =>
+        (await client.CallAsync(new Zmk.Studio.Request { Settings = r })).Settings;
+    string? Arg(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    var json = new Google.Protobuf.JsonFormatter(Google.Protobuf.JsonFormatter.Settings.Default.WithFormatDefaultValues(true));
+
+    var current = (await Call(new Zmk.Settings.Request { GetSettings = true })).GetSettings;
+    if (Arg("--set") is { } set)
+    {
+        // Overlay the given fields on the current values (proto3 merging would skip zeros and false).
+        var merged = System.Text.Json.Nodes.JsonNode.Parse(json.Format(current.Current))!.AsObject();
+        foreach (var (key, value) in System.Text.Json.Nodes.JsonNode.Parse(set)!.AsObject())
+            merged[key] = value?.DeepClone();
+        var result = (await Call(new Zmk.Settings.Request { SetSettings = Zmk.Settings.Settings.Parser.ParseJson(merged.ToJsonString()) })).SetSettings;
+        if (result != Zmk.Settings.SetResult.SetOk)
+        {
+            Console.Error.WriteLine($"Settings refused: {result}");
+            return 1;
+        }
+        await Task.Delay(300); // the right half gets it over the split link
+        current = (await Call(new Zmk.Settings.Request { GetSettings = true })).GetSettings;
+    }
+    if (args.Contains("--save"))
+    {
+        var save = (await client.CallAsync(new Zmk.Studio.Request { Keymap = new Zmk.Keymap.Request { SaveChanges = true } })).Keymap.SaveChanges;
+        if (save.ResultCase != Zmk.Keymap.SaveChangesResponse.ResultOneofCase.Ok)
+        {
+            Console.Error.WriteLine($"Save failed: {save}");
+            return 1;
+        }
+    }
+
+    Console.WriteLine($"Left:      {json.Format(current.Current)}");
+    Console.WriteLine($"Right:     {(current.Right == null ? "(not connected or older firmware)" : current.Right.Equals(current.Current) ? "same" : json.Format(current.Right))}");
+    Console.WriteLine($"Defaults:  {json.Format(current.Defaults)}");
+    Console.WriteLine($"Underglow: {(current.Underglow == null ? "-" : json.Format(current.Underglow))}");
+    Console.WriteLine($"Backlight: {(current.Backlight == null ? "-" : json.Format(current.Backlight))}");
+    var profiles = (await Call(new Zmk.Settings.Request { GetProfiles = true })).GetProfiles;
+    Console.WriteLine($"Output:    {profiles.Output}{(profiles.UsbReady ? " (USB ready)" : "")}");
+    foreach (var p in profiles.Profiles)
+        Console.WriteLine($"Profile {p.Index + 1}{(p.Index == profiles.Active ? "*" : " ")} {(p.Paired ? p.Address : "free")}{(p.Connected ? ", connected" : "")}{(p.Name.Length > 0 ? $", \"{p.Name}\"" : "")}");
     return 0;
 }
 
@@ -633,6 +683,99 @@ static async Task<int> SelfTest(RpcClient client)
             var after = await Info();
             if (!after.ConditionalLayers.Equals(info.ConditionalLayers)) return $"after discard: {after}";
             return selfResult == Zmk.Combos.SetResult.SetErrInvalid ? null : $"own layer: {selfResult}";
+        });
+
+        // Device settings (phase 5).
+        async Task<Zmk.Settings.Response> SettingsCall(Zmk.Settings.Request request) =>
+            (await client.CallAsync(new Zmk.Studio.Request { Settings = request })).Settings;
+        async Task<Zmk.Settings.GetSettingsResponse> GetSettings() =>
+            (await SettingsCall(new Zmk.Settings.Request { GetSettings = true })).GetSettings;
+        async Task<Zmk.Settings.SetResult> SetSettings(Zmk.Settings.Settings s) =>
+            (await SettingsCall(new Zmk.Settings.Request { SetSettings = s })).SetSettings;
+        // The right half gets changes over the split link: wait until it reports `expected`.
+        async Task<bool> RightFollows(Zmk.Settings.Settings expected)
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                if ((await GetSettings()).Right?.Equals(expected) == true) return true;
+                await Task.Delay(100);
+            }
+            return false;
+        }
+
+        Zmk.Settings.GetSettingsResponse? settings = null;
+        await Check("settings.get_settings: values, firmware defaults, right half in sync", async () =>
+        {
+            settings = await GetSettings();
+            if (settings.Current == null || settings.Defaults == null || settings.Features == null)
+                return "no settings (firmware older than phase 5?)";
+            if (settings.Defaults.IdleSeconds == 0 || settings.Defaults.BatteryIntervalSeconds == 0)
+                return $"odd defaults: {settings.Defaults}";
+            var status = (await client.CallAsync(new Zmk.Studio.Request { Device = new Zmk.Device.Request { GetStatus = true } })).Device.GetStatus;
+            if (status.Right?.Connected != true) return null;
+            if (settings.Right == null) return "right half connected but reports no settings (older firmware there?)";
+            return settings.Right.Equals(settings.Current) ? null : $"right half differs: {settings.Right}";
+        });
+
+        await Check("settings: change + discard, the right half follows both", async () =>
+        {
+            if (settings?.Current == null) return "no settings";
+            var changed = settings.Current.Clone();
+            changed.IdleSeconds = settings.Current.IdleSeconds == 600 ? 601u : 600u;
+            changed.DebouncePressMs = settings.Current.DebouncePressMs + 1;
+            var set = await SetSettings(changed);
+            if (set != Zmk.Settings.SetResult.SetOk) return $"set: {set}";
+            var now = await GetSettings();
+            if (!now.Current.Equals(changed)) return $"not applied: {now.Current}";
+            if (!await Unsaved()) return "not reported as unsaved";
+            bool right = settings.Right == null || await RightFollows(changed);
+            // Two changes back to back (the second while the first may still be on its way).
+            var first = changed.Clone();
+            first.DebounceReleaseMs = changed.DebounceReleaseMs + 1;
+            var second = first.Clone();
+            second.DebounceReleaseMs = changed.DebounceReleaseMs + 2;
+            var quick = new[] { await SetSettings(first), await SetSettings(second) };
+            if (quick.Any(r => r != Zmk.Settings.SetResult.SetOk)) return $"quick sets: {string.Join(", ", quick)}";
+            bool rightQuick = settings.Right == null || await RightFollows(second);
+            await Discard();
+            var after = await GetSettings();
+            if (!after.Current.Equals(settings.Current)) return $"after discard: {after.Current}";
+            if (!right) return "the right half did not get the change";
+            if (!rightQuick) return "the right half missed the second of two quick changes";
+            return settings.Right == null || await RightFollows(settings.Current) ? null : "the right half did not get the discard";
+        });
+
+        await Check("settings: out-of-range values are refused", async () =>
+        {
+            if (settings?.Current == null) return "no settings";
+            var idle = settings.Current.Clone();
+            idle.IdleSeconds = 3;
+            var range = settings.Current.Clone();
+            range.UnderglowBrightnessMin = 80;
+            range.UnderglowBrightnessMax = 50;
+            var step = settings.Current.Clone();
+            step.UnderglowHueStep = 0;
+            var results = new[] { await SetSettings(idle), await SetSettings(range), await SetSettings(step) };
+            if (!(await GetSettings()).Current.Equals(settings.Current)) return "a refused value was applied";
+            return results.All(r => r == Zmk.Settings.SetResult.SetErrInvalid) ? null : $"results: {string.Join(", ", results)}";
+        });
+
+        await Check("settings: lighting accepts its current state, refuses a bad effect", async () =>
+        {
+            if (settings?.Underglow == null) return settings?.Features?.Underglow == true ? "no underglow state" : null;
+            var same = await SettingsCall(new Zmk.Settings.Request { SetUnderglow = settings.Underglow });
+            var bad = settings.Underglow.Clone();
+            bad.Effect = 99;
+            var badResult = await SettingsCall(new Zmk.Settings.Request { SetUnderglow = bad });
+            return same.SetUnderglow == Zmk.Settings.SetResult.SetOk && badResult.SetUnderglow == Zmk.Settings.SetResult.SetErrInvalid
+                ? null : $"same {same.SetUnderglow}, bad effect {badResult.SetUnderglow}";
+        });
+
+        await Check("settings.get_profiles: Bluetooth profiles and output", async () =>
+        {
+            var p = (await SettingsCall(new Zmk.Settings.Request { GetProfiles = true })).GetProfiles;
+            if (p.Profiles.Count == 0) return "no profiles";
+            return p.Active < p.Profiles.Count ? null : $"active {p.Active} of {p.Profiles.Count}";
         });
 
         if (await Unsaved())

@@ -26,6 +26,7 @@
 #include <zmk/events/activity_state_changed.h>
 #include <zmk/events/usb_conn_state_changed.h>
 #include <zmk/workqueue.h>
+#include <zmk/device_config.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -45,6 +46,10 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 BUILD_ASSERT(CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN <= CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX,
              "ERROR: RGB underglow maximum brightness is less than minimum brightness");
 
+// The brightness range, steps, battery bar and auto-off come from the device settings
+// (zmk/device_config.h, changeable at runtime); the Kconfig values are their defaults.
+#define DCFG zmk_device_config()
+
 enum rgb_underglow_effect {
     UNDERGLOW_EFFECT_SOLID,
     UNDERGLOW_EFFECT_BREATHE,
@@ -52,6 +57,8 @@ enum rgb_underglow_effect {
     UNDERGLOW_EFFECT_SWIRL,
     UNDERGLOW_EFFECT_NUMBER // Used to track number of underglow effects
 };
+
+BUILD_ASSERT(UNDERGLOW_EFFECT_NUMBER == ZMK_RGB_UNDERGLOW_EFFECT_COUNT);
 
 struct rgb_underglow_state {
     struct zmk_led_hsb color;
@@ -72,13 +79,13 @@ static const struct device *const ext_power = DEVICE_DT_GET(DT_INST(0, zmk_ext_p
 #endif
 
 static struct zmk_led_hsb hsb_scale_min_max(struct zmk_led_hsb hsb) {
-    hsb.b = CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN +
-            (CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX - CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN) * hsb.b / BRT_MAX;
+    const int min = DCFG->underglow_brt_min, max = DCFG->underglow_brt_max;
+    hsb.b = min + (MAX(max, min) - min) * hsb.b / BRT_MAX;
     return hsb;
 }
 
 static struct zmk_led_hsb hsb_scale_zero_max(struct zmk_led_hsb hsb) {
-    hsb.b = hsb.b * CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX / BRT_MAX;
+    hsb.b = hsb.b * DCFG->underglow_brt_max / BRT_MAX;
     return hsb;
 }
 
@@ -210,7 +217,6 @@ static void set_ext_power(bool enable) {
  * over its six key columns, red (empty) to green (full). It is drawn over whatever the underglow is
  * doing; afterwards the underglow effect continues, or the strip goes dark again.
  */
-#define BATTERY_BAR_SHOW_MS 5000
 // Redrawn regularly: the first frame after switching EXT_POWER on can be lost while the
 // LEDs power up, and the charge reading may only arrive shortly after start-up.
 #define BATTERY_BAR_REFRESH_MS 100
@@ -283,7 +289,11 @@ int zmk_rgb_underglow_show_battery(void) {
     if (!led_strip)
         return -ENODEV;
 
-    battery_bar_end_ms = k_uptime_get() + BATTERY_BAR_SHOW_MS;
+    if (DCFG->battery_bar_ms == 0) {
+        return 0;
+    }
+
+    battery_bar_end_ms = k_uptime_get() + DCFG->battery_bar_ms;
     battery_bar_active = true;
     k_work_reschedule_for_queue(zmk_workqueue_lowprio_work_q(), &battery_bar_work, K_NO_WAIT);
 
@@ -520,7 +530,7 @@ int zmk_rgb_underglow_set_hsb(struct zmk_led_hsb color) {
 struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
     struct zmk_led_hsb color = state.color;
 
-    color.h += HUE_MAX + (direction * CONFIG_ZMK_RGB_UNDERGLOW_HUE_STEP);
+    color.h += HUE_MAX + (direction * DCFG->underglow_hue_step);
     color.h %= HUE_MAX;
 
     return color;
@@ -529,7 +539,7 @@ struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
 struct zmk_led_hsb zmk_rgb_underglow_calc_sat(int direction) {
     struct zmk_led_hsb color = state.color;
 
-    int s = color.s + (direction * CONFIG_ZMK_RGB_UNDERGLOW_SAT_STEP);
+    int s = color.s + (direction * DCFG->underglow_sat_step);
     if (s < 0) {
         s = 0;
     } else if (s > SAT_MAX) {
@@ -543,7 +553,7 @@ struct zmk_led_hsb zmk_rgb_underglow_calc_sat(int direction) {
 struct zmk_led_hsb zmk_rgb_underglow_calc_brt(int direction) {
     struct zmk_led_hsb color = state.color;
 
-    int b = color.b + (direction * CONFIG_ZMK_RGB_UNDERGLOW_BRT_STEP);
+    int b = color.b + (direction * DCFG->underglow_brt_step);
     color.b = CLAMP(b, 0, BRT_MAX);
 
     return color;
@@ -593,8 +603,6 @@ int zmk_rgb_underglow_change_spd(int direction) {
     return zmk_rgb_underglow_save_state();
 }
 
-#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_IDLE) ||                                          \
-    IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_USB)
 struct rgb_underglow_sleep_state {
     bool is_awake;
     bool rgb_state_before_sleeping;
@@ -624,17 +632,24 @@ static int rgb_underglow_auto_state(bool target_wake_state) {
     }
 }
 
+// Switching off follows the device settings (off while idle, off without USB power); switching
+// back on always happens, so lights an auto-off took away come back after the setting changes.
 static int rgb_underglow_event_listener(const zmk_event_t *eh) {
-
-#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_IDLE)
     if (as_zmk_activity_state_changed(eh)) {
-        return rgb_underglow_auto_state(zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE);
+        bool awake = zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE;
+        if (!awake && !(DCFG->flags & ZMK_DCFG_UNDERGLOW_OFF_IDLE)) {
+            return 0;
+        }
+        return rgb_underglow_auto_state(awake);
     }
-#endif
 
-#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_USB)
+#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
     if (as_zmk_usb_conn_state_changed(eh)) {
-        return rgb_underglow_auto_state(zmk_usb_is_powered());
+        bool powered = zmk_usb_is_powered();
+        if (!powered && !(DCFG->flags & ZMK_DCFG_UNDERGLOW_OFF_USB)) {
+            return 0;
+        }
+        return rgb_underglow_auto_state(powered);
     }
 #endif
 
@@ -642,16 +657,51 @@ static int rgb_underglow_event_listener(const zmk_event_t *eh) {
 }
 
 ZMK_LISTENER(rgb_underglow, rgb_underglow_event_listener);
-#endif // IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_IDLE) ||
-       // IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_USB)
-
-#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_IDLE)
 ZMK_SUBSCRIPTION(rgb_underglow, zmk_activity_state_changed);
-#endif
 
-#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_AUTO_OFF_USB)
+#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
 ZMK_SUBSCRIPTION(rgb_underglow, zmk_usb_conn_state_changed);
 #endif
+
+int zmk_rgb_underglow_get_settings(struct zmk_underglow_settings *out) {
+    if (!led_strip)
+        return -ENODEV;
+
+    *out = (struct zmk_underglow_settings){
+        .hue = state.color.h,
+        .saturation = state.color.s,
+        .brightness = state.color.b,
+        .speed = state.animation_speed,
+        .effect = state.current_effect,
+        .on = state.on,
+    };
+    return 0;
+}
+
+int zmk_rgb_underglow_apply_settings(const struct zmk_underglow_settings *s) {
+    if (!led_strip)
+        return -ENODEV;
+
+    if (s->hue >= HUE_MAX || s->saturation > SAT_MAX || s->brightness > BRT_MAX || s->speed < 1 ||
+        s->speed > 5 || s->effect >= UNDERGLOW_EFFECT_NUMBER) {
+        return -EINVAL;
+    }
+
+    state.color = (struct zmk_led_hsb){.h = s->hue, .s = s->saturation, .b = s->brightness};
+    state.animation_speed = s->speed;
+    if (state.current_effect != s->effect) {
+        state.current_effect = s->effect;
+        state.animation_step = 0;
+    }
+
+    if (s->on && !state.on) {
+        return zmk_rgb_underglow_on();
+    }
+    if (!s->on && state.on) {
+        return zmk_rgb_underglow_off();
+    }
+    return zmk_rgb_underglow_save_state();
+}
 
 // Coming back from idle shows the battery bar. Each half has its own activity state, so a
 // half shows its bar when it is used again (the left half also counts right-half key presses).

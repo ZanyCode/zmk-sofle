@@ -10,6 +10,7 @@ LOG_MODULE_DECLARE(zmk_studio, CONFIG_ZMK_STUDIO_LOG_LEVEL);
 
 #include <drivers/behavior.h>
 
+#include <zmk/device_config.h>
 #include <zmk/behavior.h>
 #include <zmk/matrix.h>
 #include <zmk/keymap.h>
@@ -258,6 +259,7 @@ zmk_studio_Response check_unsaved_changes(const zmk_studio_Request *req) {
 #if IS_ENABLED(CONFIG_ZMK_COMBO_RUNTIME)
     behavior_changes = behavior_changes || zmk_combos_unsaved();
 #endif
+    behavior_changes = behavior_changes || zmk_device_config_unsaved();
 
     return KEYMAP_RESPONSE(check_unsaved_changes,
                            layout_changes > 0 || keymap_changes > 0 || behavior_changes);
@@ -311,6 +313,13 @@ zmk_studio_Response save_changes(const zmk_studio_Request *req) {
     }
 #endif
 
+    ret = zmk_device_config_save();
+    if (ret < 0) {
+        LOG_WRN("Failed to save device settings (%d)", ret);
+        map_errno_to_save_resp(ret, &resp);
+        return KEYMAP_RESPONSE(save_changes, resp);
+    }
+
     ret = zmk_keymap_save_changes();
     if (ret < 0) {
         LOG_WRN("Failed to save keymap changes (%d)", ret);
@@ -342,6 +351,7 @@ zmk_studio_Response discard_changes(const zmk_studio_Request *req) {
 #if IS_ENABLED(CONFIG_ZMK_COMBO_RUNTIME)
     zmk_combos_discard();
 #endif
+    zmk_device_config_discard();
 
     raise_zmk_studio_rpc_notification((struct zmk_studio_rpc_notification){
         .notification = KEYMAP_NOTIFICATION(unsaved_changes_status_changed, false)});
