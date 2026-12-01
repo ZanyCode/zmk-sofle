@@ -105,7 +105,16 @@ cd app\web; npm install; cd ..\..          # once
 dotnet run --project app\SofleManager       # builds the UI and opens the window
 ```
 
-It connects over USB (left half plugged in) or Bluetooth (paired PC). Pages: Overview (battery,
+To have it always at hand: `.\scripts\install-app.ps1` builds a copy into
+`%LOCALAPPDATA%\zmk-sofle\app`, starts it with Windows (in the tray, no window) and starts it now;
+run it again after changing the app, `-Uninstall` removes it. The tray icon shows both halves'
+batteries (tooltip: the levels; grey: not connected or right half away). Click it for the window,
+right-click for Exit. Closing the window leaves the app in the tray.
+
+The app connects by itself over Bluetooth as soon as Windows is connected to the keyboard, and
+reads the batteries then and every 5 minutes (one small request; nothing keeps the keyboard
+awake). The window takes that connection over; for USB, plug the left half in and Connect. Its
+log: `%LOCALAPPDATA%\zmk-sofle\logs\app.log`. Pages: Overview (battery,
 versions, pressed keys and active layers live), Keymap, Behaviors, Macros, Combos & layer rules,
 Device (profiles, power, typing, lighting, firmware).
 

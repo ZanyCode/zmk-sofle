@@ -24,6 +24,10 @@ own RPC protocol (`zmk/app/proto/`). Plan, decisions and progress are in
   --dry-run` shows what an export of a `sofle snapshot` would change without writing.
 - The app's Update button runs build.ps1 and update.ps1 (without -ForceBluetooth unless ticked);
   during development keep using update.ps1 directly as described below.
+- The user runs an installed copy all the time (`scripts/install-app.ps1`: autostart, tray icon,
+  connected over Bluetooth, which the `sofle` tool shares). After changing the app, run
+  install-app.ps1 again to update that copy; a development build (`dotnet run`) runs beside it
+  (one instance per exe folder). Its log: `%LOCALAPPDATA%\zmk-sofle\logs\app.log`.
 
 ## Build
 
@@ -56,7 +60,8 @@ on line endings in the build container and means nothing).
 
 Preconditions:
 - The left half answers the `sofle` tool, over USB (serial) or Bluetooth (Studio service). The
-  management app may hold the COM port; the tool then uses Bluetooth, which works too.
+  management app may hold the COM port; the tool then uses Bluetooth, which works too (the app's
+  Bluetooth connection is shared, its tray copy is connected that way all the time).
 - Both halves awake: after 1 h idle they sleep, and the script waits 60 s for a key press
   ("Waiting for the keyboard ..."). The right half must be connected to the left one.
 - The right half's USB cable is out (see below). The left half may be plugged in or not.

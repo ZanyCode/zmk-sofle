@@ -324,6 +324,8 @@ export function createMockHost(): Host {
         case "connect":
           connected = true;
           return { description: "USB (COM10) · mock data" } as T;
+        case "connection":
+          return { connected, description: connected ? "USB (COM10) · mock data" : null } as T;
         case "disconnect":
           connected = false;
           subscribed = false;

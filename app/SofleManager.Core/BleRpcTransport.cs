@@ -42,8 +42,10 @@ public sealed class BleRpcTransport : IRpcTransport
         _device.ConnectionStatusChanged += OnConnectionStatusChanged;
     }
 
-    /// <summary>Opens the RPC characteristic of the first paired keyboard that has it.</summary>
-    public static async Task<BleRpcTransport?> OpenAsync(CancellationToken cancellationToken)
+    /// <summary>Opens the RPC characteristic of the first paired keyboard that has it.
+    /// <paramref name="onlyConnected"/>: skip keyboards Windows is not connected to right now
+    /// instead of trying to reach them (a check on this PC only, nothing goes over the air).</summary>
+    public static async Task<BleRpcTransport?> OpenAsync(CancellationToken cancellationToken, bool onlyConnected = false)
     {
         string selector = BluetoothLEDevice.GetDeviceSelectorFromPairingState(true);
         var devices = await DeviceInformation.FindAllAsync(selector).AsTask(cancellationToken);
@@ -53,6 +55,11 @@ public sealed class BleRpcTransport : IRpcTransport
             var device = await BluetoothLEDevice.FromIdAsync(info.Id).AsTask(cancellationToken);
             if (device == null)
             {
+                continue;
+            }
+            if (onlyConnected && device.ConnectionStatus != BluetoothConnectionStatus.Connected)
+            {
+                device.Dispose();
                 continue;
             }
 
@@ -87,6 +94,14 @@ public sealed class BleRpcTransport : IRpcTransport
         }
 
         var service = services.Services[0];
+        // Shared: the app (always connected, for its tray icon) and the sofle tool (update.ps1) use
+        // the service at the same time. Without this Windows opens it exclusively for the first.
+        var open = await service.OpenAsync(GattSharingMode.SharedReadAndWrite).AsTask(cancellationToken);
+        if (open != GattOpenStatus.Success && open != GattOpenStatus.AlreadyOpened)
+        {
+            service.Dispose();
+            throw new RpcException($"The keyboard's RPC service over Bluetooth is in use by another program ({open}).");
+        }
         var session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId).AsTask(cancellationToken);
         session.MaintainConnection = true;
 

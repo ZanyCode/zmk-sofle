@@ -135,6 +135,41 @@ processors.
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
 
+### Tray icon and autostart (2026-12-01)
+
+- `KeyboardService` (host) owns the one connection, shared by the tray icon and the window: every
+  5 s it checks (on this PC only) whether Windows is connected to the paired keyboard and then
+  opens the RPC service over Bluetooth; battery from `device.get_status` on connecting and every
+  5 min, from live battery events while the window has them subscribed, and from the window's own
+  status reads. Not the live subscription for the tray: it is one switch on the keyboard for every
+  client (window, `sofle live`/`selftest`), and it sends every key press.
+- `TrayIcon`: two battery bars drawn per state (light or dark taskbar), levels in the tooltip;
+  click opens the window, menu: Open, Exit. `App`: tray always, window unless `--tray`; one
+  instance per exe folder (a second start shows the first one's window); closing the window keeps
+  the app (not during an update). `AppLog`: `%LOCALAPPDATA%\zmk-sofle\logs\app.log`.
+- Window: takes over the service's connection on opening and when it appears (`connection`,
+  event `connected`); Disconnect and the update keep it disconnected until Connect; on closing it
+  turns its live subscription off (before, the keyboard went on sending one event per key press
+  after the window closed) and lets go of a USB connection (the serial port is for update.ps1).
+- `BleRpcTransport` opens the service shared (`GattSharingMode.SharedReadAndWrite`): without it
+  Windows gave it exclusively to the first program, and `sofle --ble` found no keyboard while the
+  app ran. `RpcClient` starts its request ids at random, since programs sharing the service see
+  each other's answers.
+- `scripts/install-app.ps1`: Release build into `%LOCALAPPDATA%\zmk-sofle\app` (so the repo's
+  build is not locked by the running exe), HKCU Run entry `--tray --repo <checkout>` (`--repo`:
+  Export and Update find the checkout), starts it; `-Uninstall`.
+
+Verified on the keyboard: `--tray` connects within a second over Bluetooth and reads both
+batteries; a second start opens the window in the running instance, which takes over the
+connection (keymap, batteries, no error); closing and reopening keeps the connection; Disconnect
+stays disconnected, Connect (Auto) then uses USB, closing the window falls back to Bluetooth in
+5 s; `sofle status --ble` and the window work side by side; `update.ps1 -Half left
+-ForceBluetooth` with the tray connected: update fine, the tray saw the restart and reconnected by
+itself. Icon states rendered and checked (light taskbar). Installed: autostart entry set, the
+installed copy runs and connected.
+Not seen: the icon in the real taskbar (no screen access), the window of the installed copy, a
+battery event changing the icon, the start after a sign-in.
+
 ### Phase 6: polish (2026-12-01)
 
 - Firmware update from the app (`lib/firmwareUpdate.svelte.ts`, `components/UpdateDialog.svelte`,

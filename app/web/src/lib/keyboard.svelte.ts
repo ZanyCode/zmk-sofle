@@ -71,6 +71,13 @@ class Keyboard {
     host.on("notification", (data) => this.#onNotification(data as Notification));
     host.on("keyboardLayoutChanged", (data) => (this.chars = data as KeyboardLayoutInfo));
     host.call<KeyboardLayoutInfo>("keyboardLayout").then((c) => (this.chars = c)).catch(() => {});
+    host.on("connected", (data) => this.#adopt((data as { description: string }).description));
+    host
+      .call<{ connected: boolean; description: string | null }>("connection")
+      .then((c) => {
+        if (c.connected && c.description) this.#adopt(c.description);
+      })
+      .catch(() => {});
   }
 
   get isMock() {
@@ -82,11 +89,23 @@ class Keyboard {
   }
 
   async connect() {
+    await this.#begin(async () =>
+      (await host.call<{ description: string }>("connect", { preference: this.preference })).description,
+    );
+  }
+
+  /** Takes over a connection the app made by itself (it connects in the background over
+   *  Bluetooth, for the tray icon): on opening the window and when the keyboard turns up. */
+  async #adopt(description: string) {
+    if (this.state !== "disconnected") return;
+    await this.#begin(async () => description);
+  }
+
+  async #begin(open: () => Promise<string>) {
     this.state = "connecting";
     this.error = null;
     try {
-      const result = await host.call<{ description: string }>("connect", { preference: this.preference });
-      this.description = result.description;
+      this.description = await open();
       this.state = "connected";
       await this.refresh(true);
       this.#timer = setInterval(() => this.refresh(!this.info?.right), STATUS_INTERVAL_MS);

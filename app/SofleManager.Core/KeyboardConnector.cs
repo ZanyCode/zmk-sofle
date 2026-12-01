@@ -42,6 +42,11 @@ public static class KeyboardConnector
         throw new RpcException("Keyboard not found over USB or Bluetooth. Is the left half on and paired with this PC?" + Details(problems));
     }
 
+    /// <summary>For a background connection: the keyboard over Bluetooth if Windows is connected
+    /// to it right now, else null (does not try to reach a keyboard that sleeps or is away).</summary>
+    public static Task<RpcClient?> TryConnectBluetoothAsync(CancellationToken cancellationToken = default) =>
+        TryAsync(async () => await BleRpcTransport.OpenAsync(cancellationToken, onlyConnected: true), [], cancellationToken);
+
     private static string Details(List<string> problems) =>
         problems.Count == 0 ? "" : Environment.NewLine + string.Join(Environment.NewLine, problems);
 

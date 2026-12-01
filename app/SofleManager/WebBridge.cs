@@ -13,7 +13,10 @@ namespace SofleManager;
 /// The web UI's way to the keyboard (counterpart: app/web/src/lib/host.ts).
 ///   web -> host  { id, method, params }
 ///   host -> web  { id, result } | { id, error } | { event, data }
-/// Methods: connect { preference: auto|usb|bluetooth } -> { description }; disconnect;
+/// The connection belongs to KeyboardService (shared with the tray icon, connects by itself).
+/// Methods: connect { preference: auto|usb|bluetooth } -> { description } (keeps a connection
+/// that fits); disconnect (no reconnecting by itself then while the window is open);
+/// connection -> { connected, description };
 /// rpc { request: zmk.studio.Request as protobuf JSON } -> zmk.studio.RequestResponse as JSON;
 /// keyboardLayout -> KeyboardLayoutInfo (characters of the active Windows layout by HID usage);
 /// readKeymapFile -> { path, text } (the repo's config/*.keymap, for Export);
@@ -22,15 +25,42 @@ namespace SofleManager;
 /// firmwareInfo -> { repo, head, left, right } (the checkout's commit, the firmware files' times);
 /// startUpdate { build, half: both|left|right, bluetooth } runs scripts/build.ps1 (optional) and
 /// scripts/update.ps1 after letting go of the keyboard; cancelUpdate stops them.
-/// Events: disconnected { reason }; notification (zmk.studio.Notification as JSON);
+/// Events: connected { description } (made in the background); disconnected { reason }; notification (zmk.studio.Notification as JSON);
 /// keyboardLayoutChanged (KeyboardLayoutInfo); updateStep { step }; updateOutput { line };
 /// updateDone { ok, cancelled, error }.
 /// </summary>
-public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncDisposable
+public sealed class WebBridge : IAsyncDisposable
 {
     private static readonly JsonFormatter Formatter = new(JsonFormatter.Settings.Default.WithFormatDefaultValues(true));
 
-    private RpcClient? _client;
+    private readonly WebView2 webView;
+    private readonly Dispatcher dispatcher;
+    private readonly KeyboardService _service;
+    // The window subscribed to live events (one per key press): undone when it closes.
+    private bool _liveSubscribed;
+
+    public WebBridge(WebView2 webView, Dispatcher dispatcher, KeyboardService service)
+    {
+        this.webView = webView;
+        this.dispatcher = dispatcher;
+        _service = service;
+        _service.Connected += OnConnected;
+        _service.Lost += OnLost;
+        _service.NotificationReceived += OnNotification;
+    }
+
+    public bool UpdateRunning => _updateRunning;
+
+    private void OnConnected(RpcClient client) =>
+        PostEvent("connected", JsonSerializer.Serialize(new { description = client.Description }));
+
+    private void OnLost()
+    {
+        _liveSubscribed = false;
+        PostEvent("disconnected", JsonSerializer.Serialize(new { reason = "The keyboard disconnected." }));
+    }
+
+    private void OnNotification(Zmk.Studio.Notification n) => PostEvent("notification", Formatter.Format(n));
 
     public void OnMessage(string json)
     {
@@ -52,6 +82,7 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
             {
                 "connect" => await ConnectAsync(parameters),
                 "disconnect" => await DisconnectAsync(),
+                "connection" => JsonSerializer.Serialize(new { connected = _service.Client != null, description = _service.Client?.Description }),
                 "rpc" => await RpcAsync(parameters),
                 "keyboardLayout" => KeyboardLayoutJson(WindowsKeyboardLayout.Current()),
                 "readKeymapFile" => ReadKeymapFile(),
@@ -92,40 +123,24 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
             _ => ConnectionPreference.Auto,
         };
 
-        await DisconnectAsync();
-        var client = await KeyboardConnector.ConnectAsync(connection);
-        client.Disconnected += () => OnDisconnected(client);
-        client.NotificationReceived += n => PostEvent("notification", Formatter.Format(n));
-        _client = client;
-
+        var client = await _service.ConnectAsync(connection);
         return JsonSerializer.Serialize(new { description = client.Description });
-    }
-
-    private void OnDisconnected(RpcClient client)
-    {
-        if (ReferenceEquals(_client, client))
-        {
-            _client = null;
-            PostEvent("disconnected", JsonSerializer.Serialize(new { reason = "The keyboard disconnected." }));
-        }
     }
 
     private async Task<string?> DisconnectAsync()
     {
-        var client = _client;
-        _client = null;
-        if (client != null)
-        {
-            await client.DisposeAsync();
-        }
+        _liveSubscribed = false;
+        await _service.DisconnectAsync(pauseAuto: true);
         return null;
     }
 
     private async Task<string?> RpcAsync(JsonElement parameters)
     {
-        var client = _client ?? throw new RpcException("Not connected.");
+        var client = _service.Client ?? throw new RpcException("Not connected.");
         var request = JsonParser.Default.Parse<Zmk.Studio.Request>(parameters.GetProperty("request").GetRawText());
         var response = await client.CallAsync(request);
+        if (request.Live?.RequestTypeCase == Zmk.Live.Request.RequestTypeOneofCase.Subscribe) _liveSubscribed = request.Live.Subscribe;
+        if (response.Device?.GetStatus is { } status) _service.OnStatus(status);
         return Formatter.Format(response);
     }
 
@@ -137,6 +152,13 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
     /// working directory: a folder with build.yaml and config/).</summary>
     private static string? FindRepo()
     {
+        // The installed copy (scripts/install-app.ps1) runs elsewhere and is told: --repo <path>.
+        var args = Environment.GetCommandLineArgs();
+        int i = Array.IndexOf(args, "--repo");
+        if (i >= 0 && i + 1 < args.Length && File.Exists(Path.Combine(args[i + 1], "build.yaml")))
+        {
+            return Path.GetFullPath(args[i + 1]);
+        }
         foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
         {
             for (var dir = new DirectoryInfo(start); dir != null; dir = dir.Parent)
@@ -367,5 +389,30 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
         dispatcher.InvokeAsync(() => webView.CoreWebView2?.PostWebMessageAsJson(json));
     }
 
-    public async ValueTask DisposeAsync() => await DisconnectAsync();
+    /// <summary>The window closes: stop its live events (the keyboard would go on sending one per
+    /// key press) and hand the connection back to the background, over Bluetooth only (a USB
+    /// connection holds the serial port that the sofle tool and update.ps1 want).</summary>
+    public async ValueTask DisposeAsync()
+    {
+        _service.Connected -= OnConnected;
+        _service.Lost -= OnLost;
+        _service.NotificationReceived -= OnNotification;
+        var client = _service.Client;
+        try
+        {
+            if (client != null && _liveSubscribed)
+            {
+                await client.CallAsync(new Zmk.Studio.Request { Live = new Zmk.Live.Request { Subscribe = false } });
+            }
+            if (client != null && !client.IsBluetooth) await _service.DisconnectAsync(pauseAuto: false);
+        }
+        catch (Exception)
+        {
+            // Gone already.
+        }
+        finally
+        {
+            _service.ResumeAuto();
+        }
+    }
 }

@@ -36,7 +36,7 @@
               >
             </span>
             <h1>Connect your keyboard</h1>
-            <p>Plug the left half in by USB, or use Bluetooth if this PC is paired with it. Auto tries USB first.</p>
+            <p>The app connects by itself over Bluetooth as soon as Windows is connected to the keyboard. To use USB, plug the left half in and connect: Auto tries USB first.</p>
             <div class="segmented" role="radiogroup" aria-label="Connect over">
               {#each preferences as [id, label] (id)}
                 <button role="radio" aria-checked={keyboard.preference === id} onclick={() => (keyboard.preference = id)}>{label}</button>

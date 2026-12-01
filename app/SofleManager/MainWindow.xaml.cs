@@ -19,7 +19,10 @@ public partial class MainWindow : Window
 
     private readonly WebBridge _bridge;
 
-    public MainWindow()
+    /// <summary>Done when the window has handed the keyboard connection back (after Closed).</summary>
+    public Task Released { get; private set; } = Task.CompletedTask;
+
+    public MainWindow(KeyboardService service)
     {
         InitializeComponent();
 
@@ -36,14 +39,26 @@ public partial class MainWindow : Window
         WebView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(background.R, background.G, background.B);
         SourceInitialized += (_, _) => UseDarkTitleBar(dark);
 
-        _bridge = new WebBridge(WebView, Dispatcher);
+        _bridge = new WebBridge(WebView, Dispatcher, service);
         Loaded += async (_, _) => await InitializeWebViewAsync();
 
         // Windows switches keyboard layouts per window in front; follow it so legends stay right.
         var layoutTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         layoutTimer.Tick += (_, _) => { if (IsActive) _bridge.CheckKeyboardLayout(); };
         layoutTimer.Start();
-        Closed += async (_, _) => await _bridge.DisposeAsync();
+        Closing += (_, e) =>
+        {
+            if (_bridge.UpdateRunning)
+            {
+                e.Cancel = true;
+                MessageBox.Show(this, "A firmware update is running. Wait for it to finish or stop it first.", "Sofle Manager");
+            }
+        };
+        Closed += (_, _) =>
+        {
+            layoutTimer.Stop();
+            Released = _bridge.DisposeAsync().AsTask();
+        };
     }
 
     private async Task InitializeWebViewAsync()

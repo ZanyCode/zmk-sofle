@@ -21,9 +21,13 @@ public sealed class RpcClient : IAsyncDisposable
     private readonly FrameDecoder _decoder = new();
     private readonly ConcurrentDictionary<uint, TaskCompletionSource<RequestResponse>> _pending = new();
     private readonly SemaphoreSlim _requestLock = new(1, 1);
-    private uint _nextRequestId = 1;
+    // Random start: another program (the sofle tool, a second app) may share the keyboard's
+    // Bluetooth characteristic and then sees our replies too; distinct ids keep them apart.
+    private uint _nextRequestId = (uint)Random.Shared.Next(1, int.MaxValue);
 
     public string Description => _transport.Description;
+
+    public bool IsBluetooth => _transport is BleRpcTransport;
 
     /// <summary>Notifications the keyboard sends on its own (raised on a background thread).</summary>
     public event Action<Notification>? NotificationReceived;

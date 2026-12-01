@@ -7,9 +7,16 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- For the tray icon (NotifyIcon) only; its namespaces stay out of the implicit usings. -->
+    <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>SofleManager</AssemblyName>
     <WebDir>$(MSBuildProjectDirectory)\..\web</WebDir>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\SofleManager.Core\SofleManager.Core.csproj" />
