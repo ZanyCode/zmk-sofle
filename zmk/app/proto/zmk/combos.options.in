@@ -1,0 +1,5 @@
+zmk.combos.Combo.name max_size:24
+zmk.combos.Combo.key_positions max_count:@CONFIG_ZMK_COMBO_RUNTIME_MAX_KEYS@
+zmk.combos.InfoResponse.combo_slots max_count:@CONFIG_ZMK_COMBO_MAX_COMBOS@
+zmk.combos.InfoResponse.conditional_layers max_count:@CONFIG_ZMK_CONDITIONAL_LAYERS_MAX@
+zmk.combos.SetConditionalLayersRequest.conditional_layers max_count:@CONFIG_ZMK_CONDITIONAL_LAYERS_MAX@

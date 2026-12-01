@@ -1,6 +1,6 @@
 ﻿using SofleManager.Core;
 
-// sofle [info [--json]|status|keymap [--json]|live|selftest|behavior <label> ...|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
+// sofle [info [--json]|status|keymap [--json]|live|selftest|behavior <label> ...|combos ...|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
 var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "info";
 if (command == "chars")
 {
@@ -39,10 +39,12 @@ try
             break;
         case "selftest":
             return await SelfTest(client);
+        case "combos":
+            return await CombosCommand(client, args);
         case "behavior":
             return await BehaviorCommand(client, args);
         default:
-            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, behavior, chars or update-mode.");
+            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, behavior, combos, chars or update-mode.");
             return 2;
     }
     return 0;
@@ -132,6 +134,48 @@ static async Task<int> BehaviorCommand(RpcClient client, string[] args)
     })).Behaviors.GetBehaviorDetails;
     Console.WriteLine($"{label}: customized {details.Customized}, in use {details.InUse}, slot {details.Slot}");
     Console.WriteLine(Google.Protobuf.JsonFormatter.Default.Format(await Get(false)));
+    return 0;
+}
+
+// sofle combos [--set <Combo as JSON>] [--remove <slot>] [--rules <ConditionalLayer list as JSON>] [--save]
+// Shows the combos and layer rules (conditional layers); changes one, saves with --save.
+static async Task<int> CombosCommand(RpcClient client, string[] args)
+{
+    async Task<Zmk.Combos.Response> Call(Zmk.Combos.Request r) =>
+        (await client.CallAsync(new Zmk.Studio.Request { Combos = r })).Combos;
+    string? Arg(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    bool Refused(Zmk.Combos.SetResult result, string what)
+    {
+        if (result == Zmk.Combos.SetResult.SetOk) return false;
+        Console.Error.WriteLine($"{what} refused: {result}");
+        return true;
+    }
+
+    if (Arg("--set") is { } json && Refused((await Call(new Zmk.Combos.Request { SetCombo = Zmk.Combos.Combo.Parser.ParseJson(json) })).SetCombo, "Combo"))
+        return 1;
+    if (Arg("--remove") is { } slot && Refused((await Call(new Zmk.Combos.Request { RemoveCombo = uint.Parse(slot) })).RemoveCombo, "Remove"))
+        return 1;
+    if (Arg("--rules") is { } rules)
+    {
+        var request = Zmk.Combos.SetConditionalLayersRequest.Parser.ParseJson($"{{\"conditionalLayers\": {rules}}}");
+        if (Refused((await Call(new Zmk.Combos.Request { SetConditionalLayers = request })).SetConditionalLayers, "Rules")) return 1;
+    }
+    if (args.Contains("--save"))
+    {
+        var save = (await client.CallAsync(new Zmk.Studio.Request { Keymap = new Zmk.Keymap.Request { SaveChanges = true } })).Keymap.SaveChanges;
+        if (save.ResultCase != Zmk.Keymap.SaveChangesResponse.ResultOneofCase.Ok)
+        {
+            Console.Error.WriteLine($"Save failed: {save}");
+            return 1;
+        }
+    }
+
+    var info = (await Call(new Zmk.Combos.Request { GetInfo = true })).GetInfo;
+    Console.WriteLine($"Room for {info.MaxCombos} combos of up to {info.MaxKeysPerCombo} keys, {info.MaxConditionalLayers} layer rules.");
+    foreach (var s in info.ComboSlots)
+        Console.WriteLine(Google.Protobuf.JsonFormatter.Default.Format((await Call(new Zmk.Combos.Request { GetCombo = s })).GetCombo));
+    foreach (var rule in info.ConditionalLayers)
+        Console.WriteLine($"rule: {Google.Protobuf.JsonFormatter.Default.Format(rule)}");
     return 0;
 }
 
@@ -483,6 +527,112 @@ static async Task<int> SelfTest(RpcClient client)
             var set = await SetConfig(macroSlot.Id, config);
             if (await Unsaved()) await Discard();
             return set == Zmk.Behaviors.SetBehaviorConfigResult.SetBehaviorConfigErrLoop ? null : $"set: {set}";
+        });
+
+        // Combos and conditional layers (phase 4).
+        async Task<Zmk.Combos.Response> Combos(Zmk.Combos.Request request) =>
+            (await client.CallAsync(new Zmk.Studio.Request { Combos = request })).Combos;
+        async Task<Zmk.Combos.InfoResponse> Info() => (await Combos(new Zmk.Combos.Request { GetInfo = true })).GetInfo;
+        async Task<Zmk.Combos.Combo> GetCombo(uint slot) => (await Combos(new Zmk.Combos.Request { GetCombo = slot })).GetCombo;
+        async Task<Zmk.Combos.SetResult> SetCombo(Zmk.Combos.Combo combo) => (await Combos(new Zmk.Combos.Request { SetCombo = combo })).SetCombo;
+        const Zmk.Combos.SetResult ComboOk = Zmk.Combos.SetResult.SetOk;
+
+        Zmk.Combos.InfoResponse? info = null;
+        await Check("combos.get_info: the keymap's combo and layer rule", async () =>
+        {
+            info = await Info();
+            if (info.MaxCombos == 0) return "no room for combos (firmware older than phase 4?)";
+            if (info.ComboSlots.Count == 0) return "no combos";
+            var first = await GetCombo(info.ComboSlots[0]);
+            if (first.KeyPositions.Count < 2 || first.Name == "") return $"combo {info.ComboSlots[0]}: {first}";
+            return info.ConditionalLayers.Count > 0 ? null : "no conditional layers";
+        });
+
+        await Check("combos: add, change, remove + discard", async () =>
+        {
+            if (info == null || info.MaxCombos == 0) return "no combos";
+            var free = Enumerable.Range(0, (int)info.MaxCombos).Select(s => (uint)s).FirstOrDefault(s => !info.ComboSlots.Contains(s), uint.MaxValue);
+            if (free == uint.MaxValue) return "no free combo slot";
+            var original = await GetCombo(info.ComboSlots[0]);
+            var added = new Zmk.Combos.Combo
+            {
+                Slot = free, Name = "selftest", KeyPositions = { 1, 2, 3 }, TimeoutMs = 40, RequirePriorIdleMs = -1, Layers = 1,
+                Binding = new Zmk.Keymap.BehaviorBinding { BehaviorId = (int)none },
+            };
+            var set = await SetCombo(added);
+            if (set != ComboOk) return $"add: {set}";
+            var back = await GetCombo(free);
+            if (!back.Equals(added)) return $"read back: {back}";
+            var changed = original.Clone();
+            changed.TimeoutMs += 20;
+            set = await SetCombo(changed);
+            if (set != ComboOk) return $"change: {set}";
+            var removed = (await Combos(new Zmk.Combos.Request { RemoveCombo = original.Slot })).RemoveCombo;
+            if (removed != ComboOk) return $"remove: {removed}";
+            if ((await GetCombo(original.Slot)).KeyPositions.Count != 0) return "still there after remove";
+            if (!await Unsaved()) return "no unsaved changes";
+            await Discard();
+            var after = await Info();
+            if (!after.Equals(info)) return $"after discard: {after}";
+            var restored = await GetCombo(original.Slot);
+            return restored.Equals(original) ? null : $"after discard: {restored}";
+        });
+
+        await Check("combos: one key, a key that does not exist, an unknown behavior are refused", async () =>
+        {
+            if (info == null || info.MaxCombos == 0) return "no combos";
+            var free = Enumerable.Range(0, (int)info.MaxCombos).Select(s => (uint)s).First(s => !info.ComboSlots.Contains(s));
+            Zmk.Combos.Combo Make(params uint[] keys) => new()
+                { Slot = free, KeyPositions = { keys }, TimeoutMs = 50, RequirePriorIdleMs = -1, Binding = new Zmk.Keymap.BehaviorBinding { BehaviorId = (int)none } };
+            var one = await SetCombo(Make(5));
+            var beyond = await SetCombo(Make(5, 200));
+            var unknown = Make(5, 6);
+            unknown.Binding.BehaviorId = 0x7ff0;
+            var unknownResult = await SetCombo(unknown);
+            var noSlot = Make(5, 6);
+            noSlot.Slot = info.MaxCombos;
+            var noSlotResult = await SetCombo(noSlot);
+            if (await Unsaved()) await Discard();
+            return one == Zmk.Combos.SetResult.SetErrInvalid && beyond == Zmk.Combos.SetResult.SetErrInvalid &&
+                   unknownResult == Zmk.Combos.SetResult.SetErrUnknownBehavior && noSlotResult == Zmk.Combos.SetResult.SetErrNoSlot
+                ? null : $"one key {one}, key 200 {beyond}, unknown behavior {unknownResult}, slot {info.MaxCombos} {noSlotResult}";
+        });
+
+        await Check("combos: a behavior slot a combo binds cannot be freed", async () =>
+        {
+            if (info == null || info.MaxCombos == 0 || macroSlot == null) return "no combos or no free macro slot";
+            var config = await GetConfig(macroSlot.Id);
+            config.InUse = true;
+            if (await SetConfig(macroSlot.Id, config) != ConfigOk) return "take the macro slot";
+            var free = Enumerable.Range(0, (int)info.MaxCombos).Select(s => (uint)s).First(s => !info.ComboSlots.Contains(s));
+            var set = await SetCombo(new Zmk.Combos.Combo
+            {
+                Slot = free, KeyPositions = { 7, 8 }, TimeoutMs = 50, RequirePriorIdleMs = -1,
+                Binding = new Zmk.Keymap.BehaviorBinding { BehaviorId = (int)macroSlot.Id },
+            });
+            config.InUse = false;
+            var freed = await SetConfig(macroSlot.Id, config);
+            await Discard();
+            return set == ComboOk && freed == Zmk.Behaviors.SetBehaviorConfigResult.SetBehaviorConfigErrInUse
+                ? null : $"combo {set}, freeing {freed}";
+        });
+
+        await Check("conditional layers: set + discard, a rule turning on its own layer is refused", async () =>
+        {
+            if (info == null || info.MaxConditionalLayers == 0) return "no conditional layers";
+            var request = new Zmk.Combos.SetConditionalLayersRequest();
+            request.ConditionalLayers.Add(info.ConditionalLayers);
+            request.ConditionalLayers.Add(new Zmk.Combos.ConditionalLayer { IfLayers = 0b11, ThenLayer = last.Id });
+            var set = (await Combos(new Zmk.Combos.Request { SetConditionalLayers = request })).SetConditionalLayers;
+            if (set != ComboOk) return $"set: {set}";
+            if ((await Info()).ConditionalLayers.Count != info.ConditionalLayers.Count + 1) return "not applied";
+            var self = new Zmk.Combos.SetConditionalLayersRequest
+                { ConditionalLayers = { new Zmk.Combos.ConditionalLayer { IfLayers = 0b110, ThenLayer = 2 } } };
+            var selfResult = (await Combos(new Zmk.Combos.Request { SetConditionalLayers = self })).SetConditionalLayers;
+            await Discard();
+            var after = await Info();
+            if (!after.ConditionalLayers.Equals(info.ConditionalLayers)) return $"after discard: {after}";
+            return selfResult == Zmk.Combos.SetResult.SetErrInvalid ? null : $"own layer: {selfResult}";
         });
 
         if (await Unsaved())

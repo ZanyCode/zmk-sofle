@@ -48,6 +48,9 @@ export function usesOf(id: number): string[] {
   for (const [other, config] of keyboard.configs) {
     if (other !== id && nestedIds(config).includes(id)) uses.push(keyboard.behaviorName(keyboard.behaviors.get(other)));
   }
+  for (const combo of keyboard.combos.values()) {
+    if (combo.binding.behaviorId === id) uses.push(`combo ${combo.name || combo.slot}`);
+  }
   return uses;
 }
 

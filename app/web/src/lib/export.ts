@@ -1,13 +1,15 @@
 // Export to .keymap: writes the keyboard's current keymap into the keymap file's `keymap { }`
 // node, so the next firmware build starts from what the keyboard does now. Behavior settings
-// changed in the app are written too (see exportBehaviors.ts); combos and conditional layers
-// stay as they are, except that layer numbers in the file follow the layers' new order.
+// changed in the app are written too (see exportBehaviors.ts), and so are combos and conditional
+// layers (exportCombos.ts) when their data is given; otherwise those stay as they are, except that
+// layer numbers in the file follow the layers' new order.
 //
 // In the file, a layer's id is its position among the keymap node's children (reserved slots
 // included). Export writes the layers in their current order, so ids change when layers were
 // moved or removed: every layer reference is renumbered.
 
 import { exportBehaviorNodes, slotLabels, type BehaviorExport } from "./exportBehaviors";
+import { exportCombos, type CombosExport } from "./exportCombos";
 import { keyNamesUsedIn, zmkKeyName } from "./keycodes";
 import type { BehaviorDetails, Binding, Keymap } from "./types";
 
@@ -217,6 +219,8 @@ export function exportKeymap(
   behaviors: Map<number, BehaviorDetails>,
   /** Behavior settings to write as well (phase 3); without it only the keymap is written. */
   behaviorData?: BehaviorExport,
+  /** Combos and layer rules to write (phase 4); without it the file's stay. */
+  combosData?: CombosExport,
 ): ExportResult {
   const eol = original.includes("\r\n") ? "\r\n" : "\n";
   const text = original.replace(/\r\n/g, "\n");
@@ -295,6 +299,11 @@ export function exportKeymap(
   }
 
   let lf = before + body + after;
+  if (combosData) {
+    const comboWriter = new BindingWriter(behaviors, layerIds, keyNamesUsedIn(text), labels);
+    lf = exportCombos(lf, combosData, comboWriter);
+    writer.warnings.push(...comboWriter.warnings);
+  }
   const behaviorWarnings: string[] = [];
   let behaviorsWritten = 0;
   if (behaviorData) {

@@ -5,6 +5,7 @@
   import Behaviors from "./pages/Behaviors.svelte";
   import Keymap from "./pages/Keymap.svelte";
   import Macros from "./pages/Macros.svelte";
+  import Combos from "./pages/Combos.svelte";
   import Overview from "./pages/Overview.svelte";
   import Upcoming from "./pages/Upcoming.svelte";
   import type { ConnectionPreference } from "./lib/types";
@@ -53,15 +54,7 @@
       {:else if page === "macros"}
         <Macros />
       {:else if page === "combos"}
-        <Upcoming
-          title="Combos & layer rules"
-          phase="Phase 4"
-          points={[
-            "see and edit combos: keys pressed together that do something else, with timing and the layers they work on",
-            "record a combo by pressing its keys on the keyboard",
-            "edit layer rules, like System turning on while Layer 1 and Layer 2 are held",
-          ]}
-        />
+        <Combos />
       {:else}
         <Upcoming
           title="Device"

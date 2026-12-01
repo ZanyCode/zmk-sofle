@@ -12,6 +12,7 @@ import "behaviors.proto";
 import "keymap.proto";
 import "device.proto";
 import "live.proto";
+import "combos.proto";
 
 message Request {
     uint32 request_id = 1;
@@ -22,6 +23,7 @@ message Request {
         zmk.keymap.Request keymap = 5;
         zmk.device.Request device = 6;
         zmk.live.Request live = 7;
+        zmk.combos.Request combos = 8;
     }
 }
 
@@ -41,6 +43,7 @@ message RequestResponse {
         zmk.keymap.Response keymap = 5;
         zmk.device.Response device = 6;
         zmk.live.Response live = 7;
+        zmk.combos.Response combos = 8;
     }
 }
 

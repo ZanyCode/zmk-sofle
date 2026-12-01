@@ -139,6 +139,7 @@ if (CONFIG_ZMK_STUDIO_RPC)
                         ${ZMK_PROTO_DIR}/zmk/keymap.proto
                         ${ZMK_PROTO_DIR}/zmk/device.proto
                         ${ZMK_PROTO_DIR}/zmk/live.proto
+                        ${ZMK_PROTO_DIR}/zmk/combos.proto
   )
 
   target_include_directories(app PUBLIC ${CMAKE_CURRENT_BINARY_DIR})

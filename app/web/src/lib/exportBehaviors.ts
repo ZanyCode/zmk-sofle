@@ -24,7 +24,7 @@ type Value = string | true | null;
 // ---- Source scanning ----
 
 /** Marks code characters (1) as opposed to comments and strings. */
-function codeMask(text: string): Uint8Array {
+export function codeMask(text: string): Uint8Array {
   const code = new Uint8Array(text.length);
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -53,7 +53,7 @@ function codeMask(text: string): Uint8Array {
 }
 
 /** The "}" matching the "{" at `open`, in code. */
-function closeOf(text: string, code: Uint8Array, open: number): number {
+export function closeOf(text: string, code: Uint8Array, open: number): number {
   let depth = 0;
   for (let i = open; i < text.length; i++) {
     if (!code[i]) continue;
@@ -73,8 +73,8 @@ function findOpen(text: string, code: Uint8Array, re: RegExp): number {
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const lineStart = (text: string, pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
-const indentAt = (text: string, pos: number) => /^[ \t]*/.exec(text.slice(lineStart(text, pos)))![0];
+export const lineStart = (text: string, pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
+export const indentAt = (text: string, pos: number) => /^[ \t]*/.exec(text.slice(lineStart(text, pos)))![0];
 
 interface Statement {
   name: string;

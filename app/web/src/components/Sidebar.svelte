@@ -66,7 +66,7 @@
         </div>
       {/if}
     </div>
-    <p class="note">Changes work on the keyboard at once; Save keeps them over a restart. Keymap, behaviors and macros are editable; combos and settings follow.</p>
+    <p class="note">Changes work on the keyboard at once; Save keeps them over a restart. Keymap, behaviors, macros and combos are editable; device settings follow.</p>
   </div>
 </aside>
 

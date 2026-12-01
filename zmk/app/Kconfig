@@ -454,6 +454,28 @@ config ZMK_COMBO_MAX_PRESSED_COMBOS
     int "Maximum number of currently pressed combos"
     default 4
 
+config ZMK_COMBO_RUNTIME
+    bool "Combos and conditional layers editable at runtime (management app)"
+    default y if ZMK_BEHAVIOR_CONFIG
+    depends on ZMK_BEHAVIOR_CONFIG
+
+config ZMK_COMBO_MAX_COMBOS
+    int "Room for combos: the devicetree's plus the ones added at runtime"
+    default 32 if ZMK_COMBO_RUNTIME
+    default 0
+    help
+      The firmware keeps at least the devicetree's combos; with ZMK_COMBO_RUNTIME, this many.
+
+config ZMK_COMBO_RUNTIME_MAX_KEYS
+    int "Maximum number of keys of a combo added or changed at runtime"
+    default 8
+    depends on ZMK_COMBO_RUNTIME
+
+config ZMK_CONDITIONAL_LAYERS_MAX
+    int "Room for conditional layers editable at runtime"
+    default 8 if ZMK_COMBO_RUNTIME
+    default 0
+
 config ZMK_COMBO_MAX_COMBOS_PER_KEY
     int "Deprecated: Max combos per key"
     default 0

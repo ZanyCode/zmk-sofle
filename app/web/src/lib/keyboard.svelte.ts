@@ -6,6 +6,9 @@ import { legendFor, typedChar, usageOf, type Legend } from "./legends";
 import type {
   BehaviorConfig,
   BehaviorDetails,
+  Combo,
+  CombosInfo,
+  ConditionalLayer,
   ConnectionPreference,
   DeviceInfo,
   DeviceStatus,
@@ -36,6 +39,10 @@ class Keyboard {
   behaviors = $state<Map<number, BehaviorDetails>>(new Map());
   /** Settings of the configurable behaviors in use (hold-taps, macros, ...), by behavior id. */
   configs = $state<Map<number, BehaviorConfig>>(new Map());
+  /** Combos by slot, and the conditional layers ("layer rules"); combosInfo null: firmware without them. */
+  combos = $state<Map<number, Combo>>(new Map());
+  rules = $state<ConditionalLayer[]>([]);
+  combosInfo = $state<CombosInfo | null>(null);
   loadingKeymap = $state(false);
   /** The keyboard has keymap changes that are not saved to its flash yet. */
   unsaved = $state(false);
@@ -132,7 +139,8 @@ class Keyboard {
       const keymap = (await this.rpc({ keymap: { getKeymap: true } })).keymap?.getKeymap ?? null;
       for (const layer of keymap?.layers ?? []) layer.sensorBindings ??= [];
       this.keymap = keymap;
-      this.unsaved = !!(await this.rpc({ keymap: { checkUnsavedChanges: true } })).keymap?.checkUnsavedChanges;
+      await this.loadCombos();
+      this.unsaved =!!(await this.rpc({ keymap: { checkUnsavedChanges: true } })).keymap?.checkUnsavedChanges;
     } finally {
       this.loadingKeymap = false;
     }
@@ -147,6 +155,32 @@ class Keyboard {
       if (c) configs.set(b.id, c);
     }
     this.configs = configs;
+  }
+
+  /** Combos and layer rules. Firmware before phase 4 has none: combosInfo stays null. */
+  async loadCombos() {
+    let info: CombosInfo | undefined;
+    try {
+      info = (await this.rpc({ combos: { getInfo: true } })).combos?.getInfo;
+    } catch {
+      info = undefined;
+    }
+    if (!info) {
+      this.combosInfo = null;
+      this.combos = new Map();
+      this.rules = [];
+      return;
+    }
+    info.comboSlots ??= [];
+    info.conditionalLayers ??= [];
+    const combos = new Map<number, Combo>();
+    for (const slot of info.comboSlots) {
+      const c = (await this.rpc({ combos: { getCombo: slot } })).combos?.getCombo;
+      if (c?.keyPositions?.length) combos.set(slot, c);
+    }
+    this.combos = combos;
+    this.rules = info.conditionalLayers;
+    this.combosInfo = info;
   }
 
   /** Re-reads one behavior's details (name, in use, customized) after a change. */

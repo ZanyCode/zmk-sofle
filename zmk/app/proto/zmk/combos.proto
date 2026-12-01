@@ -1,0 +1,65 @@
+// Combos and conditional layers ("layer rules" in the app), changeable at runtime (local addition,
+// phase 4). Changes work at once; keymap save / discard / check_unsaved_changes include them and
+// core.reset_settings returns them to the devicetree.
+
+syntax = "proto3";
+
+package zmk.combos;
+
+import "keymap.proto";
+
+message Request {
+    oneof request_type {
+        bool get_info = 1;
+        uint32 get_combo = 2;          // slot
+        Combo set_combo = 3;           // adds or replaces the combo in combo.slot
+        uint32 remove_combo = 4;       // slot
+        SetConditionalLayersRequest set_conditional_layers = 5;
+    }
+}
+
+message Response {
+    oneof response_type {
+        InfoResponse get_info = 1;
+        Combo get_combo = 2;           // no key_positions: no combo in that slot
+        SetResult set_combo = 3;
+        SetResult remove_combo = 4;
+        SetResult set_conditional_layers = 5;
+    }
+}
+
+message InfoResponse {
+    uint32 max_combos = 1;             // slots 0 .. max_combos - 1
+    uint32 max_keys_per_combo = 2;
+    uint32 max_conditional_layers = 3;
+    repeated uint32 combo_slots = 4;   // slots with a combo
+    repeated ConditionalLayer conditional_layers = 5;
+}
+
+message Combo {
+    uint32 slot = 1;
+    string name = 2;                   // the devicetree node name for the keymap's combos
+    repeated uint32 key_positions = 3;
+    zmk.keymap.BehaviorBinding binding = 4;
+    int32 timeout_ms = 5;              // all keys must go down within this time
+    int32 require_prior_idle_ms = 6;   // -1: off
+    uint32 layers = 7;                 // bitmask of layer ids; 0: all layers
+    bool slow_release = 8;             // released with the last key instead of the first
+}
+
+message ConditionalLayer {
+    uint32 if_layers = 1;              // bitmask of layer ids that must all be on
+    uint32 then_layer = 2;             // layer id
+}
+
+message SetConditionalLayersRequest {
+    repeated ConditionalLayer conditional_layers = 1;
+}
+
+enum SetResult {
+    SET_OK = 0;
+    SET_ERR_GENERIC = 1;
+    SET_ERR_INVALID = 2;               // values, keys, layers
+    SET_ERR_UNKNOWN_BEHAVIOR = 3;
+    SET_ERR_NO_SLOT = 4;               // no such slot, or too many rules
+}

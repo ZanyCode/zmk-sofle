@@ -1,6 +1,6 @@
 # Management app: plan
 
-Status: approved 2026-11-30; Phases 0-2 done, Phase 3 done except typing tests by hand (see Progress). **Progress and next steps: see "Progress" at
+Status: approved 2026-11-30; Phases 0-4 done (see Progress); next: Phase 5. **Progress and next steps: see "Progress" at
 the end; update it whenever a step is done.**
 
 ## Goal
@@ -125,10 +125,68 @@ processors.
   (pointing is off).
 - CLAUDE.md says the host has no Python; PlatformIO's Python is on PATH (the build still uses
   the container).
+- `bcfg_handle_commit` (behavior_config.c) applies saved behavior configs with
+  `zmk_bcfg_on_work_queue` and waits, inside `settings_load()`, which holds the settings lock: if
+  work on the system queue waits for that lock at that moment (a Bluetooth settings save), boot
+  deadlocks. The combo and conditional-layer handlers no longer wait (see Phase 4); do the same
+  here.
 
 ## Progress
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
+
+### Phase 4: combos and layer rules (2026-12-01)
+
+Firmware (`zmk/`):
+- `combo.c`: combos live in numbered slots in RAM (`CONFIG_ZMK_COMBO_MAX_COMBOS` 32, the
+  devicetree's first, `..._RUNTIME_MAX_KEYS` 8 keys each); the engine runs on a copy sorted by key
+  count that is rebuilt when no key is held (its state refers to combos by index). Bindings are
+  kept by name in RAM and saved by local id (`combo/<slot>`, only slots that differ from the
+  devicetree). `ZMK_COMBOS_LEN` (virtual key positions) is the slot count now.
+- `conditional_layer.c`: the rules are a RAM list (`CONFIG_ZMK_CONDITIONAL_LAYERS_MAX` 8), saved as
+  one record `condl`. Replacing the list turns off a then-layer no rule turns on any more.
+- API in `zmk/combos.h`; Kconfig `ZMK_COMBO_RUNTIME` (on with `ZMK_BEHAVIOR_CONFIG`). Keymap save,
+  discard and check include combos and rules; `core.reset_settings` resets them. A behavior slot a
+  combo binds cannot be freed. `zmk_bcfg_on_work_queue` (behavior_config.c) runs a function on
+  the system work queue and waits.
+- Protocol: `combos.proto` (subsystem 8): `get_info` (room, slots in use, rules), `get_combo`,
+  `set_combo` (add or replace a slot), `remove_combo`, `set_conditional_layers` (whole list);
+  result codes invalid / unknown behavior / no slot. Layers are layer ids (bitmasks).
+- Left half: flash 334 KB (41 %), RAM 130 KB (+12 KB / +6 KB).
+- **Lesson: no settings I/O on the system work queue, and never wait for it inside
+  `settings_load()`.** The first build read the saved combos on the work queue from the commit
+  handler: `settings_load()` holds the settings lock while it calls commit handlers, so boot
+  deadlocked (no typing, no app; recovered with the USB bootloader, since `update-mode left`
+  needs the work queue too). Now settings are read on the calling thread, the slots are guarded
+  by a mutex, and the boot-time handlers hand the rebuild to the work queue without waiting.
+
+App:
+- `pages/Combos.svelte` (design canvas Combos screen): combos as chips, the board marks a combo's
+  keys (click to add or remove one), name, what it does (binding dialog), time window, prior
+  idle, layers it works on, slow release, delete; "Record a new combo" takes the keys pressed
+  together on the keyboard (live events) or clicked; a warning for two combos on the same keys.
+  Layer rules: layer chips that must all be on, the layer they turn on, add / delete.
+- Editor: `setCombo` / `addCombo` / `removeCombo` / `setRules` with undo; reload after discard
+  and reset includes combos. "Used by" for behaviors lists combos.
+- Export (`lib/exportCombos.ts`): rewrites the `combos` and `conditional_layers` nodes (comments
+  stay with a combo by name, with a rule by position; layer numbers follow the new order); an
+  unchanged keyboard reproduces the file byte for byte.
+- Mock: `lib/mockCombos.ts` with the firmware's checks.
+- CLI: five combo checks in `selftest`; `sofle combos [--set <json>] [--remove <slot>] [--rules
+  <json>] [--save]` (in Windows PowerShell 5.1 escape the JSON's quotes as `\"`).
+
+Verified on the keyboard (left half, updated over Bluetooth twice, no retry): selftest all passed
+(add, change, remove + discard; refusals; a slot bound by a combo; rules); a new combo, a changed
+devicetree combo and a new rule survive a restart (saved with the old build, then the new build
+flashed), back to defaults and saved again; in the real app window: the page shows the
+keyboard's combo and rule, a layer change and a new rule reach the keyboard, Discard restores
+both. All three targets build (only the old settings_reset warning).
+
+Typing, tried by the user (2026-12-01): a combo recorded in the real app from real key presses,
+given a key, works when typing. The right half needs no update for Phase 4 (combos and
+rules run on the left half).
+
+Next: Phase 5 (settings: runtime .conf options on both halves).
 
 ### Phase 3: behavior engine (2026-11-30)
 

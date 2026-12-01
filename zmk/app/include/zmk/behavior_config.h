@@ -170,6 +170,9 @@ int zmk_behavior_config_reset_settings(void);
 
 #endif
 
+// Runs fn(arg) on the system work queue (where behaviors, combos and layers run) and waits for it.
+int zmk_bcfg_on_work_queue(int (*fn)(void *arg), void *arg);
+
 // Helpers for the drivers: a binding to and from its local-id form.
 
 int zmk_bcfg_binding_from(struct zmk_bcfg_binding *out, const struct zmk_behavior_binding *in);

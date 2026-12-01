@@ -6,6 +6,7 @@ import type { Host } from "./host";
 import eurkey from "./eurkey.json";
 import keymapFile from "../../../../config/eyelash_sofle.keymap?raw";
 import { EXTRA_BEHAVIORS, createMockConfigs } from "./mockBehaviors";
+import { createMockCombos } from "./mockCombos";
 import type {
   BehaviorDetails,
   DeviceInfo,
@@ -244,6 +245,7 @@ let resetKeymap = createMockKeymap();
 let mockKeymap = resetKeymap;
 const mockConfigs = createMockConfigs();
 const ALL_BEHAVIORS = [...BEHAVIORS, ...EXTRA_BEHAVIORS];
+const mockCombos = createMockCombos(5, (id) => ALL_BEHAVIORS.some((b) => b.id === id));
 
 export function createMockHost(): Host {
   const handlers = new Map<string, ((data: unknown) => void)[]>();
@@ -311,13 +313,24 @@ export function createMockHost(): Host {
             resetKeymap = createMockKeymap();
             mockKeymap = resetKeymap;
             mockConfigs.reset();
+            mockCombos.reset();
             return { requestId: 0, core: { resetSettings: true } } as T;
           }
-          if (req.keymap?.saveChanges) mockConfigs.save();
-          if (req.keymap?.discardChanges) mockConfigs.discard();
+          if (req.keymap?.saveChanges) {
+            mockConfigs.save();
+            mockCombos.save();
+          }
+          if (req.keymap?.discardChanges) {
+            mockConfigs.discard();
+            mockCombos.discard();
+          }
           if (req.keymap?.checkUnsavedChanges) {
             const answer = mockKeymap(req.keymap) as { checkUnsavedChanges: boolean };
-            return { requestId: 0, keymap: { checkUnsavedChanges: answer.checkUnsavedChanges || mockConfigs.unsaved } } as T;
+            return { requestId: 0, keymap: { checkUnsavedChanges: answer.checkUnsavedChanges || mockConfigs.unsaved || mockCombos.unsaved } } as T;
+          }
+          if (req.combos) {
+            const unsaved = () => setTimeout(() => emit("notification", { keymap: { unsavedChangesStatusChanged: true } }), 0);
+            return { requestId: 0, combos: mockCombos.handle(req.combos, unsaved) } as T;
           }
           if (req.keymap && !req.keymap.getPhysicalLayouts) {
             const answer = mockKeymap(req.keymap);

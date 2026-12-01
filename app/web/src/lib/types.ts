@@ -268,6 +268,55 @@ export interface KeymapResponse {
   setLayerProps?: string;
 }
 
+// ---- Combos and conditional layers (zmk/combos.proto) ----
+
+/** zmk.combos.Combo. An empty keyPositions list means no combo in that slot. */
+export interface Combo {
+  slot: number;
+  name: string;
+  keyPositions: number[];
+  binding: Binding;
+  timeoutMs: number;
+  /** -1: off. */
+  requirePriorIdleMs: number;
+  /** Bitmask of layer ids; 0: all layers. */
+  layers: number;
+  slowRelease: boolean;
+}
+
+/** zmk.combos.ConditionalLayer ("layer rule"): turn on thenLayer while all ifLayers are on. */
+export interface ConditionalLayer {
+  /** Bitmask of layer ids. */
+  ifLayers: number;
+  thenLayer: number;
+}
+
+export interface CombosInfo {
+  maxCombos: number;
+  maxKeysPerCombo: number;
+  maxConditionalLayers: number;
+  comboSlots: number[];
+  conditionalLayers: ConditionalLayer[];
+}
+
+export type CombosResult = "SET_OK" | "SET_ERR_GENERIC" | "SET_ERR_INVALID" | "SET_ERR_UNKNOWN_BEHAVIOR" | "SET_ERR_NO_SLOT";
+
+export interface CombosRequest {
+  getInfo?: boolean;
+  getCombo?: number;
+  setCombo?: Combo;
+  removeCombo?: number;
+  setConditionalLayers?: { conditionalLayers: ConditionalLayer[] };
+}
+
+export interface CombosResponse {
+  getInfo?: CombosInfo;
+  getCombo?: Combo;
+  setCombo?: CombosResult;
+  removeCombo?: CombosResult;
+  setConditionalLayers?: CombosResult;
+}
+
 /** zmk.studio.Request without request_id (the host assigns it). */
 export interface Request {
   core?: { resetSettings?: boolean };
@@ -275,6 +324,7 @@ export interface Request {
   keymap?: KeymapRequest;
   behaviors?: BehaviorsRequest;
   live?: { subscribe?: boolean };
+  combos?: CombosRequest;
 }
 
 /** zmk.studio.RequestResponse. */
@@ -285,6 +335,7 @@ export interface RequestResponse {
   keymap?: KeymapResponse;
   behaviors?: BehaviorsResponse;
   live?: { subscribe?: { activeLayers: number } };
+  combos?: CombosResponse;
 }
 
 /** zmk.studio.Notification. */

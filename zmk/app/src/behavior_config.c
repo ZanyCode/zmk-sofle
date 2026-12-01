@@ -18,6 +18,7 @@
 #include <drivers/behavior.h>
 #include <zmk/behavior.h>
 #include <zmk/behavior_config.h>
+#include <zmk/combos.h>
 #include <zmk/keymap.h>
 #include <zmk/matrix.h>
 
@@ -42,6 +43,33 @@ int zmk_bcfg_binding_to(struct zmk_behavior_binding *out, const struct zmk_bcfg_
     out->param1 = in->param1;
     out->param2 = in->param2;
     return 0;
+}
+
+struct wq_call {
+    struct k_work work;
+    struct k_sem done;
+    int (*fn)(void *arg);
+    void *arg;
+    int ret;
+};
+
+static void wq_call_handler(struct k_work *work) {
+    struct wq_call *c = CONTAINER_OF(work, struct wq_call, work);
+    c->ret = c->fn(c->arg);
+    k_sem_give(&c->done);
+}
+
+int zmk_bcfg_on_work_queue(int (*fn)(void *arg), void *arg) {
+    if (k_current_get() == k_work_queue_thread_get(&k_sys_work_q)) {
+        return fn(arg);
+    }
+
+    struct wq_call c = {.fn = fn, .arg = arg};
+    k_work_init(&c.work, wq_call_handler);
+    k_sem_init(&c.done, 0, 1);
+    k_work_submit(&c.work);
+    k_sem_take(&c.done, K_FOREVER);
+    return c.ret;
 }
 
 #if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_CONFIG)
@@ -91,30 +119,18 @@ static const struct device *device_from_id(zmk_behavior_local_id_t id) {
 // --- Applying on the system work queue ---
 
 struct apply_work {
-    struct k_work work;
-    struct k_sem done;
     const struct device *dev;
     const struct zmk_bcfg *cfg;
-    int ret;
 };
 
-static void apply_handler(struct k_work *work) {
-    struct apply_work *a = CONTAINER_OF(work, struct apply_work, work);
-    a->ret = zmk_behavior_config_api(a->dev)->set(a->dev, a->cfg);
-    k_sem_give(&a->done);
+static int apply_fn(void *arg) {
+    struct apply_work *a = arg;
+    return zmk_behavior_config_api(a->dev)->set(a->dev, a->cfg);
 }
 
 static int apply(const struct device *dev, const struct zmk_bcfg *cfg) {
-    if (k_current_get() == k_work_queue_thread_get(&k_sys_work_q)) {
-        return zmk_behavior_config_api(dev)->set(dev, cfg);
-    }
-
     struct apply_work a = {.dev = dev, .cfg = cfg};
-    k_work_init(&a.work, apply_handler);
-    k_sem_init(&a.done, 0, 1);
-    k_work_submit(&a.work);
-    k_sem_take(&a.done, K_FOREVER);
-    return a.ret;
+    return zmk_bcfg_on_work_queue(apply_fn, &a);
 }
 
 int zmk_behavior_config_get(const struct device *dev, struct zmk_bcfg *cfg, bool defaults) {
@@ -301,6 +317,11 @@ static bool is_referenced(const struct device *dev) {
     }
 
     zmk_behavior_local_id_t id = zmk_behavior_get_local_id(dev->name);
+#if IS_ENABLED(CONFIG_ZMK_COMBO_RUNTIME)
+    if (zmk_combos_use_behavior(id)) {
+        return true;
+    }
+#endif
     FOREACH_CONFIGURABLE(other) {
         if (other == dev) {
             continue;

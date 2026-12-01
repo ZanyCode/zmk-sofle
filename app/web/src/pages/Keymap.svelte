@@ -218,7 +218,8 @@
   async function startExport() {
     try {
       const file = await host.call<KeymapFile>("readKeymapFile");
-      const result = exportKeymap(file.text, keyboard.keymap!, keyboard.behaviors, await behaviorExportData());
+      const result = exportKeymap(file.text, keyboard.keymap!, keyboard.behaviors, await behaviorExportData(),
+        keyboard.combosInfo ? { combos: [...keyboard.combos.values()], rules: keyboard.rules, layerName: keyboard.layerName } : undefined);
       const before = new Set(file.text.split(/\r?\n/));
       const changed = result.text.split(/\r?\n/).filter((l) => !before.has(l)).length;
       ask = null;

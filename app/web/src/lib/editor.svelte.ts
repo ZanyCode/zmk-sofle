@@ -4,7 +4,7 @@
 // Layers are referred to by id (stable), not by their position in the list.
 
 import { keyboard } from "./keyboard.svelte";
-import type { BehaviorConfig, BehaviorDetails, Binding, KeymapRequest, KeymapResponse, Layer } from "./types";
+import type { BehaviorConfig, BehaviorDetails, Binding, Combo, CombosResult, ConditionalLayer, KeymapRequest, KeymapResponse, Layer } from "./types";
 import { usesOf } from "./behaviors";
 
 interface Op {
@@ -53,6 +53,35 @@ function explainConfig(code: string | undefined): string {
       return "The keyboard refused these settings (a value out of range, or a key the behavior cannot send).";
     case "SET_BEHAVIOR_CONFIG_ERR_NOT_CONFIGURABLE":
       return "This behavior cannot be changed without a firmware update.";
+    default:
+      return `The keyboard refused the change (${code ?? "no answer"}).`;
+  }
+}
+
+export const cloneCombo = (c: Combo): Combo => ({
+  slot: c.slot,
+  name: c.name ?? "",
+  keyPositions: [...(c.keyPositions ?? [])],
+  binding: copyBinding(c.binding ?? { behaviorId: 0, param1: 0, param2: 0 }),
+  timeoutMs: c.timeoutMs ?? 50,
+  requirePriorIdleMs: c.requirePriorIdleMs ?? -1,
+  layers: (c.layers ?? 0) >>> 0,
+  slowRelease: !!c.slowRelease,
+});
+
+const sameCombo = (a: Combo, b: Combo) => JSON.stringify(cloneCombo(a)) === JSON.stringify(cloneCombo(b));
+
+const cloneRules = (rules: ConditionalLayer[]): ConditionalLayer[] =>
+  rules.map((r) => ({ ifLayers: (r.ifLayers ?? 0) >>> 0, thenLayer: r.thenLayer ?? 0 }));
+
+function explainCombo(code: CombosResult | undefined): string {
+  switch (code) {
+    case "SET_ERR_INVALID":
+      return "The keyboard refused this (a combo needs at least two different keys; times and layers must be valid; a rule cannot turn on one of its own layers).";
+    case "SET_ERR_UNKNOWN_BEHAVIOR":
+      return "The keyboard does not know this behavior.";
+    case "SET_ERR_NO_SLOT":
+      return "No room left on the keyboard for another one.";
     default:
       return `The keyboard refused the change (${code ?? "no answer"}).`;
   }
@@ -271,6 +300,56 @@ class Editor {
     if (defaults) await this.setConfig(id, defaults, "Reset behavior");
   }
 
+  // ---- Combos and layer rules ----
+
+  /** Changes a combo (one undo step). */
+  setCombo(combo: Combo, label = "Change combo") {
+    return this.#run(async () => {
+      const current = keyboard.combos.get(combo.slot);
+      if (!current) throw new Error("This combo is gone.");
+      const before = cloneCombo(current);
+      const after = cloneCombo(combo);
+      if (sameCombo(before, after)) return;
+      await this.#applyCombo(after);
+      this.#push({ label, undo: () => this.#applyCombo(before), redo: () => this.#applyCombo(after) });
+    });
+  }
+
+  /** A new combo in a free slot. Returns its slot. */
+  addCombo(combo: Omit<Combo, "slot">, label = "New combo"): Promise<number | undefined> {
+    return this.#run(async () => {
+      const max = keyboard.combosInfo?.maxCombos ?? 0;
+      let slot = 0;
+      while (slot < max && keyboard.combos.has(slot)) slot++;
+      if (slot >= max) throw new Error(`The keyboard has room for ${max} combos, and all are taken.`);
+      const after = cloneCombo({ ...combo, slot });
+      await this.#applyCombo(after);
+      this.#push({ label, undo: () => this.#applyRemoveCombo(slot), redo: () => this.#applyCombo(after) });
+      return slot;
+    });
+  }
+
+  removeCombo(slot: number) {
+    return this.#run(async () => {
+      const current = keyboard.combos.get(slot);
+      if (!current) return;
+      const before = cloneCombo(current);
+      await this.#applyRemoveCombo(slot);
+      this.#push({ label: "Delete combo", undo: () => this.#applyCombo(before), redo: () => this.#applyRemoveCombo(slot) });
+    });
+  }
+
+  /** Replaces the layer rules (conditional layers). */
+  setRules(rules: ConditionalLayer[], label = "Change layer rule") {
+    return this.#run(async () => {
+      const before = cloneRules(keyboard.rules);
+      const after = cloneRules(rules);
+      if (JSON.stringify(before) === JSON.stringify(after)) return;
+      await this.#applyRules(after);
+      this.#push({ label, undo: () => this.#applyRules(before), redo: () => this.#applyRules(after) });
+    });
+  }
+
   undo() {
     return this.#run(async () => {
       const op = this.#undo.at(-1);
@@ -360,6 +439,7 @@ class Editor {
     // Behaviors went back too: names, slots in use, settings.
     for (const b of [...keyboard.behaviors.values()]) if (b.configurable) await keyboard.refreshBehavior(b.id);
     await keyboard.loadConfigs();
+    await keyboard.loadCombos();
     keyboard.unsaved = !!(await this.#keymap({ checkUnsavedChanges: true })).checkUnsavedChanges;
     this.clearHistory();
   }
@@ -397,6 +477,26 @@ class Editor {
     else configs.delete(id);
     keyboard.configs = configs;
     await keyboard.refreshBehavior(id);
+  }
+
+  async #applyCombo(combo: Combo) {
+    const code = (await keyboard.rpc({ combos: { setCombo: combo } })).combos?.setCombo;
+    if (code !== "SET_OK") throw new Error(explainCombo(code));
+    keyboard.combos = new Map(keyboard.combos).set(combo.slot, cloneCombo(combo));
+  }
+
+  async #applyRemoveCombo(slot: number) {
+    const code = (await keyboard.rpc({ combos: { removeCombo: slot } })).combos?.removeCombo;
+    if (code !== "SET_OK") throw new Error(explainCombo(code));
+    const combos = new Map(keyboard.combos);
+    combos.delete(slot);
+    keyboard.combos = combos;
+  }
+
+  async #applyRules(rules: ConditionalLayer[]) {
+    const code = (await keyboard.rpc({ combos: { setConditionalLayers: { conditionalLayers: rules } } })).combos?.setConditionalLayers;
+    if (code !== "SET_OK") throw new Error(explainCombo(code));
+    keyboard.rules = cloneRules(rules);
   }
 
   async #applyAll(changes: BindingChange[]) {
