@@ -76,6 +76,13 @@ public sealed class RpcClient : IAsyncDisposable
         Disconnected?.Invoke();
     }
 
+    /// <summary>Requests that write or erase many settings records in flash (a reset after a
+    /// round of changes took longer than 5 s) get more time.</summary>
+    private static TimeSpan TimeoutFor(Request request) =>
+        request.Core?.ResetSettings == true || request.Keymap?.SaveChanges == true ? SlowRequestTimeout : RequestTimeout;
+
+    private static readonly TimeSpan SlowRequestTimeout = TimeSpan.FromSeconds(30);
+
     /// <summary>Sends a request and waits for its response; meta errors become exceptions.</summary>
     public async Task<RequestResponse> CallAsync(Request request, CancellationToken cancellationToken = default)
     {
@@ -89,7 +96,7 @@ public sealed class RpcClient : IAsyncDisposable
             await _transport.SendAsync(Framing.Encode(request.ToByteArray()), cancellationToken);
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(RequestTimeout);
+            timeout.CancelAfter(TimeoutFor(request));
             RequestResponse response;
             try
             {

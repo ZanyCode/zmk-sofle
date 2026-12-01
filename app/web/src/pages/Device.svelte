@@ -5,6 +5,7 @@
   import SaveBar from "../components/SaveBar.svelte";
   import { editor } from "../lib/editor.svelte";
   import { exportConf } from "../lib/exportConf";
+  import { firmwareUpdate } from "../lib/firmwareUpdate.svelte";
   import { host } from "../lib/host";
   import { keyboard } from "../lib/keyboard.svelte";
   import type { Backlight, ProfilesResponse, Settings, SettingsResult, Underglow } from "../lib/types";
@@ -158,6 +159,9 @@
 {#if !s || !cur || !def || !features}
   <div class="card empty">
     {keyboard.loadingKeymap ? "Reading from the keyboard …" : "The keyboard reports no device settings. Its firmware may be older than the app: update it to change these settings without a firmware build."}
+    {#if !keyboard.loadingKeymap && !keyboard.isMock}
+      <div><button class="btn small" onclick={() => firmwareUpdate.show()}>Update firmware …</button></div>
+    {/if}
   </div>
 {:else}
   {#if rightState}
@@ -372,6 +376,10 @@
         <div class="versions">
           <div><span class="hint">Left half</span><span class="mono">{keyboard.info?.left?.commit || "?"}</span></div>
           <div><span class="hint">Right half</span><span class="mono">{keyboard.info?.right?.commit || "not connected"}</span></div>
+        </div>
+        <div class="fwrow">
+          <span><span class="rl">Update the firmware</span><span class="hint">Builds this checkout and puts it on both halves over USB or Bluetooth; nobody touches the keyboard.</span></span>
+          <button class="btn small" onclick={() => firmwareUpdate.show()}>Update …</button>
         </div>
         <div class="fwrow">
           <span><span class="rl">Write to config/eyelash_sofle.conf</span><span class="hint">So the next firmware build starts with these settings (the keymap has its own export).</span></span>

@@ -1,6 +1,6 @@
 ﻿using SofleManager.Core;
 
-// sofle [info [--json]|status|keymap [--json]|live|selftest|behavior <label> ...|combos ...|settings ...|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
+// sofle [info [--json]|status|keymap [--json]|live|selftest|behavior <label> ...|combos ...|settings ...|snapshot <file>|test-changes|reset|chars [--json]|update-mode left|right [--to-usb]] [--usb|--ble]
 var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "info";
 if (command == "chars")
 {
@@ -45,8 +45,14 @@ try
             return await SettingsCommand(client, args);
         case "behavior":
             return await BehaviorCommand(client, args);
+        case "snapshot":
+            return await WriteSnapshot(client, args);
+        case "test-changes":
+            return await TestChanges(client);
+        case "reset":
+            return await ResetSettings(client);
         default:
-            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, behavior, combos, settings, chars or update-mode.");
+            Console.Error.WriteLine($"Unknown command '{command}'. Use info, status, keymap, live, selftest, behavior, combos, settings, snapshot, test-changes, reset, chars or update-mode.");
             return 2;
     }
     return 0;
@@ -227,6 +233,185 @@ static async Task<int> SettingsCommand(RpcClient client, string[] args)
     foreach (var p in profiles.Profiles)
         Console.WriteLine($"Profile {p.Index + 1}{(p.Index == profiles.Active ? "*" : " ")} {(p.Paired ? p.Address : "free")}{(p.Connected ? ", connected" : "")}{(p.Name.Length > 0 ? $", \"{p.Name}\"" : "")}");
     return 0;
+}
+
+// sofle snapshot <file>: everything Export writes, as protobuf JSON (the web app's types), for
+// app/web/scripts/roundtrip.mjs: behaviors, the settings of those in use and the firmware's
+// settings of the customized ones, keymap, combos and layer rules, device settings.
+static async Task<int> WriteSnapshot(RpcClient client, string[] args)
+{
+    var file = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--"));
+    if (file == null)
+    {
+        Console.Error.WriteLine("Usage: sofle snapshot <file.json>");
+        return 2;
+    }
+    var json = new Google.Protobuf.JsonFormatter(Google.Protobuf.JsonFormatter.Settings.Default.WithFormatDefaultValues(true));
+    async Task<Zmk.Studio.RequestResponse> Call(Zmk.Studio.Request r) => await client.CallAsync(r);
+
+    var behaviors = await ReadBehaviors(client);
+    var configs = new List<string>();
+    var defaults = new List<string>();
+    foreach (var b in behaviors.Values.Where(b => b.Configurable))
+    {
+        async Task<string> Config(bool d) => json.Format((await Call(new Zmk.Studio.Request
+        {
+            Behaviors = new Zmk.Behaviors.Request { GetConfig = new Zmk.Behaviors.GetBehaviorConfigRequest { BehaviorId = b.Id, Defaults = d } },
+        })).Behaviors.GetConfig);
+        if (b.InUse) configs.Add($"{{\"id\": {b.Id}, \"config\": {await Config(false)}}}");
+        if (b.Customized && !b.Slot) defaults.Add($"{{\"id\": {b.Id}, \"config\": {await Config(true)}}}");
+    }
+    var keymap = (await Call(new Zmk.Studio.Request { Keymap = new Zmk.Keymap.Request { GetKeymap = true } })).Keymap.GetKeymap;
+    var unsaved = (await Call(new Zmk.Studio.Request { Keymap = new Zmk.Keymap.Request { CheckUnsavedChanges = true } })).Keymap.CheckUnsavedChanges;
+    var combosInfo = (await Call(new Zmk.Studio.Request { Combos = new Zmk.Combos.Request { GetInfo = true } })).Combos?.GetInfo;
+    var combos = new List<string>();
+    foreach (var slot in combosInfo?.ComboSlots ?? [])
+        combos.Add(json.Format((await Call(new Zmk.Studio.Request { Combos = new Zmk.Combos.Request { GetCombo = slot } })).Combos.GetCombo));
+    var settings = (await Call(new Zmk.Studio.Request { Settings = new Zmk.Settings.Request { GetSettings = true } })).Settings?.GetSettings;
+    var info = await client.GetInfoAsync();
+
+    var text = "{\n" +
+        $"\"commit\": \"{info.Left?.Commit}\",\n" +
+        $"\"unsaved\": {(unsaved ? "true" : "false")},\n" +
+        $"\"behaviors\": [{string.Join(",\n", behaviors.Values.Select(b => json.Format(b)))}],\n" +
+        $"\"configs\": [{string.Join(",\n", configs)}],\n" +
+        $"\"defaults\": [{string.Join(",\n", defaults)}],\n" +
+        $"\"keymap\": {json.Format(keymap)},\n" +
+        $"\"combosInfo\": {(combosInfo == null ? "null" : json.Format(combosInfo))},\n" +
+        $"\"combos\": [{string.Join(",\n", combos)}],\n" +
+        $"\"settings\": {(settings == null ? "null" : json.Format(settings))}\n" +
+        "}\n";
+    File.WriteAllText(file, text);
+    Console.WriteLine($"Written: {file} ({behaviors.Count} behaviors, {keymap.Layers.Count} layers, {combos.Count} combos{(unsaved ? ", UNSAVED changes" : "")})");
+    return 0;
+}
+
+// sofle test-changes: one change for each thing Export writes, then saved: a key, a layer name,
+// a new layer reached by &mo, a hold-tap setting, a new macro and a new hold-tap in free slots, a
+// combo, a layer rule and device settings. For scripts/test-roundtrip.ps1.
+static async Task<int> TestChanges(RpcClient client)
+{
+    async Task<Zmk.Keymap.Response> Keymap(Zmk.Keymap.Request r) => (await client.CallAsync(new Zmk.Studio.Request { Keymap = r })).Keymap;
+    async Task<Zmk.Behaviors.Response> Behaviors(Zmk.Behaviors.Request r) => (await client.CallAsync(new Zmk.Studio.Request { Behaviors = r })).Behaviors;
+    async Task<Zmk.Combos.Response> Combos(Zmk.Combos.Request r) => (await client.CallAsync(new Zmk.Studio.Request { Combos = r })).Combos;
+    async Task<Zmk.Settings.Response> Settings(Zmk.Settings.Request r) => (await client.CallAsync(new Zmk.Studio.Request { Settings = r })).Settings;
+    void Expect(bool ok, string what)
+    {
+        if (!ok) throw new RpcException($"test-changes: {what} failed.");
+    }
+
+    if ((await Keymap(new Zmk.Keymap.Request { CheckUnsavedChanges = true })).CheckUnsavedChanges)
+    {
+        Console.Error.WriteLine("The keyboard has unsaved changes: save or discard them first.");
+        return 1;
+    }
+    var behaviors = await ReadBehaviors(client);
+    uint Id(string label) => behaviors.Values.FirstOrDefault(b => b.Label == label)?.Id ?? throw new RpcException($"No behavior &{label}.");
+    uint FreeSlot(string type) => behaviors.Values.FirstOrDefault(b => b.Slot && !b.InUse && b.Type == type)?.Id ?? throw new RpcException($"No free {type} slot.");
+    async Task<Zmk.Behaviors.BehaviorConfig> GetConfig(uint id) => (await Behaviors(new Zmk.Behaviors.Request
+        { GetConfig = new Zmk.Behaviors.GetBehaviorConfigRequest { BehaviorId = id } })).GetConfig;
+    async Task SetConfig(uint id, Zmk.Behaviors.BehaviorConfig c, string what) => Expect((await Behaviors(new Zmk.Behaviors.Request
+        { SetConfig = new Zmk.Behaviors.SetBehaviorConfigRequest { BehaviorId = id, Config = c } })).SetConfig == Zmk.Behaviors.SetBehaviorConfigResult.SetBehaviorConfigOk, what);
+    async Task Bind(uint layer, uint position, uint behavior, uint p1 = 0, uint p2 = 0)
+    {
+        var result = (await Keymap(new Zmk.Keymap.Request
+        {
+            SetLayerBinding = new Zmk.Keymap.SetLayerBindingRequest
+                { LayerId = layer, KeyPosition = (int)position, Binding = new Zmk.Keymap.BehaviorBinding { BehaviorId = (int)behavior, Param1 = p1, Param2 = p2 } },
+        })).SetLayerBinding;
+        Expect(result == Zmk.Keymap.SetLayerBindingResponse.SetLayerBindingRespOk, $"binding on layer {layer} key {position} ({result})");
+    }
+    const uint A = 0x070004, B = 0x070005, C = 0x070006, Q = 0x070014, Esc = 0x070029, F12 = 0x070045, LShift = 0x0700E1;
+    uint kp = Id("kp");
+
+    var keymap = (await Keymap(new Zmk.Keymap.Request { GetKeymap = true })).GetKeymap;
+    var last = keymap.Layers[^1];
+
+    try
+    {
+    // Keymap: a key, a layer name, a new layer with a key, reached by &mo from the last layer.
+    await Bind(last.Id, 2, kp, F12);
+    await Keymap(new Zmk.Keymap.Request { SetLayerProps = new Zmk.Keymap.SetLayerPropsRequest { LayerId = last.Id, Name = (last.Name + " RT").Trim() } });
+    var added = (await Keymap(new Zmk.Keymap.Request { AddLayer = new Zmk.Keymap.AddLayerRequest() })).AddLayer;
+    Expect(added.Ok != null, $"add layer ({added.Err})");
+    uint layerRt = added.Ok!.Layer.Id;
+    await Keymap(new Zmk.Keymap.Request { SetLayerProps = new Zmk.Keymap.SetLayerPropsRequest { LayerId = layerRt, Name = "Roundtrip" } });
+    await Bind(layerRt, 0, kp, Q);
+    await Bind(last.Id, 3, Id("mo"), layerRt);
+
+    // Behaviors: hm_l's tapping term, a new macro and a new hold-tap.
+    var hm = await GetConfig(Id("hm_l"));
+    hm.HoldTap.TappingTermMs += 25;
+    await SetConfig(Id("hm_l"), hm, "hm_l tapping term");
+
+    uint macro = FreeSlot("behavior-macro");
+    var mc = await GetConfig(macro);
+    mc.InUse = true;
+    mc.Name = "RT macro";
+    mc.Macro.Steps.Clear();
+    mc.Macro.Steps.Add(new Zmk.Behaviors.MacroStep { Type = Zmk.Behaviors.MacroStepType.MacroStepTap });
+    mc.Macro.Steps.Add(new Zmk.Behaviors.MacroStep { Type = Zmk.Behaviors.MacroStepType.MacroStepBehavior, Binding = new Zmk.Behaviors.Binding { BehaviorId = kp, Param1 = A } });
+    mc.Macro.Steps.Add(new Zmk.Behaviors.MacroStep { Type = Zmk.Behaviors.MacroStepType.MacroStepBehavior, Binding = new Zmk.Behaviors.Binding { BehaviorId = kp, Param1 = B } });
+    await SetConfig(macro, mc, "new macro");
+    await Bind(last.Id, 4, macro);
+
+    uint holdTap = FreeSlot("behavior-hold-tap");
+    var ht = await GetConfig(holdTap);
+    ht.InUse = true;
+    ht.Name = "RT hold-tap";
+    ht.HoldTap.TappingTermMs = 180;
+    ht.HoldTap.Flavor = Zmk.Behaviors.HoldTapFlavor.Balanced;
+    ht.HoldTap.HoldBehaviorId = kp;
+    ht.HoldTap.TapBehaviorId = kp;
+    await SetConfig(holdTap, ht, "new hold-tap");
+    await Bind(last.Id, 5, holdTap, LShift, C);
+
+    // A combo and a layer rule.
+    var info = (await Combos(new Zmk.Combos.Request { GetInfo = true })).GetInfo;
+    uint free = Enumerable.Range(0, (int)info.MaxCombos).Select(s => (uint)s).First(s => !info.ComboSlots.Contains(s));
+    Expect((await Combos(new Zmk.Combos.Request
+    {
+        SetCombo = new Zmk.Combos.Combo
+        {
+            Slot = free, Name = "rt_combo", KeyPositions = { 1, 2 }, TimeoutMs = 40, RequirePriorIdleMs = 120,
+            Layers = 1u << (int)keymap.Layers[0].Id, SlowRelease = true, Binding = new Zmk.Keymap.BehaviorBinding { BehaviorId = (int)kp, Param1 = Esc },
+        },
+    })).SetCombo == Zmk.Combos.SetResult.SetOk, "new combo");
+    var rules = new Zmk.Combos.SetConditionalLayersRequest();
+    rules.ConditionalLayers.Add(info.ConditionalLayers);
+    rules.ConditionalLayers.Add(new Zmk.Combos.ConditionalLayer { IfLayers = (1u << (int)keymap.Layers[1].Id) | (1u << (int)last.Id), ThenLayer = layerRt });
+    Expect((await Combos(new Zmk.Combos.Request { SetConditionalLayers = rules })).SetConditionalLayers == Zmk.Combos.SetResult.SetOk, "new layer rule");
+
+    // Device settings.
+    var s = (await Settings(new Zmk.Settings.Request { GetSettings = true })).GetSettings.Current.Clone();
+    s.IdleSeconds = s.IdleSeconds == 900 ? 901u : 900u;
+    s.DebouncePressMs += 1;
+    s.BatteryBarMs = s.BatteryBarMs == 3000 ? 3001u : 3000u;
+    s.UnderglowHueStep = s.UnderglowHueStep == 20 ? 21u : 20u;
+    s.BacklightOffBattery = !s.BacklightOffBattery;
+    Expect((await Settings(new Zmk.Settings.Request { SetSettings = s })).SetSettings == Zmk.Settings.SetResult.SetOk, "device settings");
+
+    }
+    catch
+    {
+        // Leave the keyboard as it was.
+        await Keymap(new Zmk.Keymap.Request { DiscardChanges = true });
+        throw;
+    }
+
+    var save = (await Keymap(new Zmk.Keymap.Request { SaveChanges = true })).SaveChanges;
+    Expect(save.ResultCase == Zmk.Keymap.SaveChangesResponse.ResultOneofCase.Ok, $"save ({save})");
+    Console.WriteLine("Changed and saved: a key, a layer name, a new layer with &mo, hm_l, a new macro and hold-tap, a combo, a layer rule, device settings.");
+    return 0;
+}
+
+// sofle reset: deletes everything the app saved on the keyboard (keymap, behaviors, combos and
+// layer rules, device settings); the keyboard then does what its firmware was built with.
+static async Task<int> ResetSettings(RpcClient client)
+{
+    var ok = (await client.CallAsync(new Zmk.Studio.Request { Core = new Zmk.Core.Request { ResetSettings = true } })).Core.ResetSettings;
+    Console.WriteLine(ok ? "Reset to the firmware's settings." : "The keyboard refused the reset.");
+    return ok ? 0 : 1;
 }
 
 static void PrintInfo(Zmk.Device.Info info)

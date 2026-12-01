@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -18,8 +19,12 @@ namespace SofleManager;
 /// readKeymapFile -> { path, text } (the repo's config/*.keymap, for Export);
 /// writeKeymapFile { text } -> { path } (writes that same file);
 /// readConfFile / writeConfFile: the same for config/*.conf (device settings export).
+/// firmwareInfo -> { repo, head, left, right } (the checkout's commit, the firmware files' times);
+/// startUpdate { build, half: both|left|right, bluetooth } runs scripts/build.ps1 (optional) and
+/// scripts/update.ps1 after letting go of the keyboard; cancelUpdate stops them.
 /// Events: disconnected { reason }; notification (zmk.studio.Notification as JSON);
-/// keyboardLayoutChanged (KeyboardLayoutInfo).
+/// keyboardLayoutChanged (KeyboardLayoutInfo); updateStep { step }; updateOutput { line };
+/// updateDone { ok, cancelled, error }.
 /// </summary>
 public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncDisposable
 {
@@ -53,6 +58,9 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
                 "writeKeymapFile" => WriteKeymapFile(parameters),
                 "readConfFile" => ReadConfigFile(".conf"),
                 "writeConfFile" => WriteConfigFile(".conf", parameters),
+                "firmwareInfo" => await FirmwareInfoAsync(),
+                "startUpdate" => await StartUpdateAsync(parameters),
+                "cancelUpdate" => CancelUpdate(),
                 _ => throw new RpcException($"Unknown method '{method}'."),
             };
             Post(writer =>
@@ -125,22 +133,169 @@ public sealed class WebBridge(WebView2 webView, Dispatcher dispatcher) : IAsyncD
     /// working directory: a folder with build.yaml and config/*.keymap).</summary>
     private static string FindKeymapFile() => FindConfigFile(".keymap");
 
-    /// <summary>config/eyelash_sofle&lt;extension&gt; (else the first config/*&lt;extension&gt;) of the repo
-    /// the app runs from.</summary>
-    private static string FindConfigFile(string extension)
+    /// <summary>The zmk-sofle checkout the app runs from (found upwards from the app and the
+    /// working directory: a folder with build.yaml and config/).</summary>
+    private static string? FindRepo()
     {
         foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
         {
             for (var dir = new DirectoryInfo(start); dir != null; dir = dir.Parent)
             {
-                var config = Path.Combine(dir.FullName, "config");
-                if (!File.Exists(Path.Combine(dir.FullName, "build.yaml")) || !Directory.Exists(config)) continue;
-                var files = Directory.GetFiles(config, "*" + extension);
-                var file = files.FirstOrDefault(f => Path.GetFileName(f) == "eyelash_sofle" + extension) ?? files.FirstOrDefault();
-                if (file != null) return file;
+                if (File.Exists(Path.Combine(dir.FullName, "build.yaml")) && Directory.Exists(Path.Combine(dir.FullName, "config")))
+                    return dir.FullName;
             }
         }
+        return null;
+    }
+
+    /// <summary>config/eyelash_sofle&lt;extension&gt; (else the first config/*&lt;extension&gt;) of the repo
+    /// the app runs from.</summary>
+    private static string FindConfigFile(string extension)
+    {
+        var repo = FindRepo();
+        if (repo != null)
+        {
+            var files = Directory.GetFiles(Path.Combine(repo, "config"), "*" + extension);
+            var file = files.FirstOrDefault(f => Path.GetFileName(f) == "eyelash_sofle" + extension) ?? files.FirstOrDefault();
+            if (file != null) return file;
+        }
         throw new RpcException($"No {extension} file found: the app must run from the zmk-sofle repo (config/*{extension} next to build.yaml).");
+    }
+
+    // ---- Firmware update: scripts/build.ps1 and scripts/update.ps1, output streamed to the UI ----
+
+    private Process? _update;
+    private bool _updateRunning;
+    private bool _updateCancelled;
+
+    private static async Task<string?> FirmwareInfoAsync()
+    {
+        var repo = FindRepo() ?? throw new RpcException("The app must run from the zmk-sofle repo to update the firmware.");
+        string? head = null;
+        try
+        {
+            var git = Process.Start(new ProcessStartInfo("git", "rev-parse --short=12 HEAD")
+                { WorkingDirectory = repo, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true });
+            if (git != null)
+            {
+                head = (await git.StandardOutput.ReadToEndAsync()).Trim();
+                await git.WaitForExitAsync();
+                if (git.ExitCode != 0) head = null;
+            }
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // No git on PATH.
+        }
+        DateTime? Built(string name)
+        {
+            var path = Path.Combine(repo, "firmware", name);
+            return File.Exists(path) ? File.GetLastWriteTime(path) : null;
+        }
+        return JsonSerializer.Serialize(new
+        {
+            repo,
+            head,
+            left = Built("eyelash_sofle_studio_leftt.zip"),
+            right = Built("eyelash_sofle_right-zmk.zip"),
+        }, CamelCase);
+    }
+
+    private async Task<string?> StartUpdateAsync(JsonElement parameters)
+    {
+        if (_updateRunning) throw new RpcException("An update is already running.");
+        var repo = FindRepo() ?? throw new RpcException("The app must run from the zmk-sofle repo to update the firmware.");
+        bool build = parameters.TryGetProperty("build", out var b) && b.GetBoolean();
+        bool bluetooth = parameters.TryGetProperty("bluetooth", out var bt) && bt.GetBoolean();
+        string half = parameters.TryGetProperty("half", out var h) ? h.GetString() ?? "both" : "both";
+        if (half is not ("both" or "left" or "right")) throw new RpcException($"Unknown half '{half}'.");
+
+        _updateRunning = true;
+        _updateCancelled = false;
+        try
+        {
+            // The scripts talk to the keyboard themselves (serial port or Bluetooth): let go of it.
+            await DisconnectAsync();
+        }
+        catch
+        {
+            _updateRunning = false;
+            throw;
+        }
+
+        var steps = new List<(string Name, string Script, string Args)>();
+        if (build) steps.Add(("Build", "build.ps1", half == "left" ? "-Target studio_leftt" : half == "right" ? "-Target right" : ""));
+        steps.Add(("Update", "update.ps1", $"-Half {half}{(bluetooth ? " -ForceBluetooth" : "")}"));
+        _ = Task.Run(() => RunUpdateAsync(repo, steps));
+        return null;
+    }
+
+    private async Task RunUpdateAsync(string repo, List<(string Name, string Script, string Args)> steps)
+    {
+        string? error = null;
+        try
+        {
+            foreach (var (name, script, args) in steps)
+            {
+                if (_updateCancelled) break;
+                PostEvent("updateStep", JsonSerializer.Serialize(new { step = name }));
+                var path = Path.Combine(repo, "scripts", script);
+                var psi = new ProcessStartInfo("powershell.exe",
+                    $"-NoProfile -ExecutionPolicy Bypass -Command \"[Console]::OutputEncoding = [Text.Encoding]::UTF8; & '{path}' {args}\"")
+                {
+                    WorkingDirectory = repo,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using var process = new Process { StartInfo = psi };
+                process.OutputDataReceived += (_, e) => { if (e.Data != null) PostLine(e.Data); };
+                process.ErrorDataReceived += (_, e) => { if (e.Data != null) PostLine(e.Data); };
+                process.Start();
+                _update = process;
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                await process.WaitForExitAsync();
+                if (_updateCancelled) break;
+                if (process.ExitCode != 0)
+                {
+                    error = $"{name} failed (exit code {process.ExitCode}).";
+                    break;
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            error = e.Message;
+        }
+        finally
+        {
+            _update = null;
+            _updateRunning = false;
+        }
+        PostEvent("updateDone", JsonSerializer.Serialize(new { ok = error == null && !_updateCancelled, cancelled = _updateCancelled, error }));
+    }
+
+    private void PostLine(string line) => PostEvent("updateOutput", JsonSerializer.Serialize(new { line }));
+
+    private string? CancelUpdate()
+    {
+        if (!_updateRunning) return null;
+        _updateCancelled = true;
+        var process = _update;
+        if (process == null) return null;
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (InvalidOperationException)
+        {
+            // Already exited.
+        }
+        return null;
     }
 
     private static string ReadConfigFile(string extension)

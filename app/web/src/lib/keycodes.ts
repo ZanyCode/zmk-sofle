@@ -59,6 +59,14 @@ export function keyNamesUsedIn(text: string): Map<number, string> {
   return used;
 }
 
+/** `text` with every key name in its first spelling (`RGUI` -> `RIGHT_GUI`), to compare by meaning. */
+export function canonicalKeyNames(text: string): string {
+  return text.replace(/\b[A-Z][A-Z0-9_]*\b/g, (name) => {
+    const v = BY_NAME.get(name);
+    return v === undefined ? name : (BY_VALUE.get(v)?.n[0] ?? name);
+  });
+}
+
 export interface PickerGroup {
   label: string;
   values: number[];

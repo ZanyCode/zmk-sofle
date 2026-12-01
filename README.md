@@ -90,6 +90,45 @@ To update the bootloader itself, copy `update-nice_nano_bootloader-<version>_nos
 [Adafruit_nRF52_Bootloader releases](https://github.com/adafruit/Adafruit_nRF52_Bootloader/releases)
 onto the bootloader drive, then flash the firmware again.
 
+# Management app
+
+`app/` holds a Windows app (Sofle Manager) that shows and changes the keyboard's whole
+configuration live, without building firmware: keymap and knob, layers, hold-taps, mod-morphs,
+macros, tap dances, sticky keys, caps word, combos, layer rules, the device settings from the
+`.conf` (idle and sleep times, debounce, lighting limits, battery reading) and the Bluetooth
+profiles. Changes work at once; Save keeps them on the keyboard (a firmware update keeps them too).
+
+Needs the .NET 10 SDK, Node.js and the WebView2 runtime (part of Windows 11).
+
+```powershell
+cd app\web; npm install; cd ..\..          # once
+dotnet run --project app\SofleManager       # builds the UI and opens the window
+```
+
+It connects over USB (left half plugged in) or Bluetooth (paired PC). Pages: Overview (battery,
+versions, pressed keys and active layers live), Keymap, Behaviors, Macros, Combos & layer rules,
+Device (profiles, power, typing, lighting, firmware).
+
+- **Export** (Keymap and Device pages) writes the keyboard's state into
+  `config/eyelash_sofle.keymap` and `config/eyelash_sofle.conf`, so a firmware build starts from
+  what the keyboard does now. An unchanged keyboard leaves the files as they are.
+- **Update** (Device page, or the link on the connect screen) builds this checkout and runs
+  `scripts/update.ps1`, with its output in the window; the app reconnects afterwards.
+- **Reset** deletes what the app saved on the keyboard; it then does what its firmware was built
+  with.
+
+For development: `npm run dev` in `app\web` shows the UI in a browser with sample data;
+`dotnet run --project app\SofleManager -- --dev` loads that dev server in the window (hot reload).
+The command line tool `sofle` (`app\SofleManager.Cli`, built by update.ps1 into
+`%LOCALAPPDATA%\zmk-sofle\cli\sofle.exe`) talks to the keyboard the same way: `info`, `status`,
+`keymap`, `live`, `settings`, `combos`, `behavior <label>`, `selftest` (every request once,
+changes discarded), `snapshot`, `reset`. The plan, protocol decisions and progress are in
+`docs/management-app-plan.md`.
+
+`.\scripts\test-roundtrip.ps1` checks Export end to end (about 8 minutes, both halves updated twice):
+it makes a change of every kind on the keyboard, exports, builds, updates, resets the keyboard and
+checks the new firmware does the same; then it puts the committed files back on the keyboard.
+
 # Sofle Keymap
 
 

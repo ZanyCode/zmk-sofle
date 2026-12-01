@@ -5,11 +5,25 @@ vendored in `zmk/` (git subtree with local changes), the board in `boards/eyelas
 config in `config/`. Build with scripts/build.ps1, update the keyboard with scripts/update.ps1
 (unattended, see "Flashing" below).
 
-## Ongoing work: management app
+## Management app
 
 A Windows app (`app/`) that shows and edits the keyboard's whole configuration live, over our
-own RPC protocol (`zmk/app/proto/`). Plan, decisions and **current progress** are in
+own RPC protocol (`zmk/app/proto/`). Plan, decisions and progress are in
 `docs/management-app-plan.md`: read its Progress section first and keep it up to date.
+
+- Layout: `app/SofleManager` (WPF + WebView2 host, `WebBridge.cs`: host methods and events),
+  `app/SofleManager.Core` (transports, RPC client, protobuf from `zmk/app/proto`),
+  `app/SofleManager.Cli` (the `sofle` tool), `app/web` (Svelte UI; `npm run dev` runs it on mock
+  data, `src/lib/mock*.ts`). Run: `dotnet run --project app\SofleManager` (`-- --dev`: the Vite
+  dev server). README "Management app" has the user's view.
+- A protocol or firmware change: add its check to `sofle selftest` (changes are discarded, it
+  skips editing when the keyboard has unsaved changes) and run it after the update.
+- An Export change (`app/web/src/lib/export*.ts`): run `.\scripts\test-roundtrip.ps1
+  -ForceBluetooth` (about 8 min; needs `config/` committed and a keyboard holding nothing the files
+  lack; puts everything back at the end). `app/web/scripts/roundtrip.mjs export <snapshot>
+  --dry-run` shows what an export of a `sofle snapshot` would change without writing.
+- The app's Update button runs build.ps1 and update.ps1 (without -ForceBluetooth unless ticked);
+  during development keep using update.ps1 directly as described below.
 
 ## Build
 

@@ -1,5 +1,7 @@
 <script lang="ts">
   import Sidebar from "./components/Sidebar.svelte";
+  import UpdateDialog from "./components/UpdateDialog.svelte";
+  import { firmwareUpdate } from "./lib/firmwareUpdate.svelte";
   import { keyboard } from "./lib/keyboard.svelte";
   import type { Page } from "./lib/pages";
   import Behaviors from "./pages/Behaviors.svelte";
@@ -43,6 +45,7 @@
             <button class="btn primary big" disabled={keyboard.state === "connecting"} onclick={() => keyboard.connect()}>
               {keyboard.state === "connecting" ? "Connecting …" : "Connect"}
             </button>
+            <button class="linkish" onclick={() => firmwareUpdate.show()}>Update the keyboard's firmware …</button>
           </div>
         </div>
       {:else if page === "overview"}
@@ -61,6 +64,8 @@
     </div>
   </main>
 </div>
+
+<UpdateDialog />
 
 <style>
   .app {
@@ -124,5 +129,17 @@
   .big {
     width: 100%;
     height: 44px;
+  }
+  .linkish {
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .linkish:hover {
+    color: var(--accent-text);
+    text-decoration: underline;
   }
 </style>

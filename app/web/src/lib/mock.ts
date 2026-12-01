@@ -296,6 +296,29 @@ export function createMockHost(): Host {
         console.log((params as { text: string }).text);
         return { path: "the browser console (mock)" } as T;
       }
+      if (method === "firmwareInfo") return { repo: "C:\\Code\\zmk-sofle (mock)", head: "37560c2f1a2b", left: new Date().toISOString(), right: new Date().toISOString() } as T;
+      if (method === "startUpdate") {
+        // A short, made-up run of build.ps1 and update.ps1.
+        const p = params as { build: boolean; half: string };
+        const script: [number, string, unknown][] = [];
+        const at = (ms: number, event: string, data: unknown) => script.push([ms, event, data]);
+        let t = 200;
+        if (p.build) {
+          at(t, "updateStep", { step: "Build" });
+          for (const l of ["Building eyelash_sofle_right ...", "Memory region  FLASH: 205 KB", "Building eyelash_sofle_studio_leftt ...", "Memory region  FLASH: 340 KB", "Done."])
+            at((t += 500), "updateOutput", { line: l });
+        }
+        at((t += 300), "updateStep", { step: "Update" });
+        for (const h of p.half === "both" ? ["right", "left"] : [p.half]) {
+          for (const l of [`== ${h} half`, "Putting it into Bluetooth update mode ...", "Uploading 340 KB ... 100%", `Done: ${h[0].toUpperCase()}${h.slice(1)} half restarted with the new firmware.`])
+            at((t += 600), "updateOutput", { line: l });
+        }
+        at((t += 400), "updateOutput", { line: "Log: C:\\Users\\you\\AppData\\Local\\zmk-sofle\\logs\\update-mock.log" });
+        at((t += 200), "updateDone", { ok: true, cancelled: false, error: null });
+        for (const [ms, event, data] of script) setTimeout(() => emit(event, data), ms);
+        return undefined as T;
+      }
+      if (method === "cancelUpdate") return undefined as T;
       await delay(method === "connect" ? 700 : 20);
       switch (method) {
         case "connect":

@@ -1,6 +1,6 @@
 # Management app: plan
 
-Status: approved 2026-11-30; Phases 0-5 done (see Progress); next: Phase 6. **Progress and next steps: see "Progress" at
+Status: approved 2026-11-30; Phases 0-6 done (see Progress). **Progress and next steps: see "Progress" at
 the end; update it whenever a step is done.**
 
 ## Goal
@@ -134,6 +134,44 @@ processors.
 ## Progress
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
+
+### Phase 6: polish (2026-12-01)
+
+- Firmware update from the app (`lib/firmwareUpdate.svelte.ts`, `components/UpdateDialog.svelte`,
+  mounted in `App.svelte` so it survives the disconnect): Device page "Update …", and a link on the
+  connect screen. Options: build first (needs Docker), both / left / right half, left half over
+  Bluetooth even when plugged in. The host (`firmwareInfo`, `startUpdate`, `cancelUpdate`, events
+  `updateStep` / `updateOutput` / `updateDone`) lets go of the keyboard, runs `build.ps1` and
+  `update.ps1` in `powershell.exe` with their output streamed into the dialog, Stop kills the
+  process tree; the app reconnects afterwards and shows both halves' commits and the log file.
+  Warns about unsaved changes (the restart loses them) and the right half's cable.
+- Export of an unchanged keyboard leaves `.keymap` byte for byte as it is: a layer whose name,
+  bindings (key names compared by value: `RGUI` = `RIGHT_GUI`) and knob are unchanged keeps its
+  text, so do free layer slots nobody took (`export.ts`, `keycodes.ts canonicalKeyNames`). Before,
+  every layer was re-aligned.
+- `RpcClient`: reset and save get 30 s instead of 5 s (a reset after the round-trip changes took
+  longer than 5 s; the app's Reset button had the same limit).
+- Export round-trip test: `scripts/test-roundtrip.ps1` with `sofle snapshot <file>` (everything
+  Export needs, as the web app's JSON), `sofle test-changes` (one change of every kind Export
+  writes: a key, a layer name, a new layer bound by `&mo`, hm_l's tapping term, a new macro and a
+  new hold-tap in free slots, a combo, a layer rule, five device settings; saved), `sofle reset`,
+  and `app/web/scripts/roundtrip.mjs` (`export` as the app's dialogs do, `--dry-run`; `compare`:
+  layers by position, behaviors by their settings with nested behaviors resolved, so a slot
+  behavior and the devicetree node it became compare equal; combos and rules as sets; settings on
+  both halves). Refuses to start when `config/` is dirty or the keyboard holds something the files
+  lack; puts the committed files back on the keyboard at the end.
+- Docs: README "Management app" (use, Export, Update, Reset, the `sofle` tool, the round-trip
+  test); CLAUDE.md "Management app" (layout, which check to run after which change).
+
+Verified: round trip on the keyboard (both halves over Bluetooth, no retry): the exported files
+changed only where the keyboard did (hm_l's tapping term, two new behavior nodes, a combo, a layer
+rule, the new layer, the system layer's keys and name; five `.conf` options); after building them,
+updating and resetting, the keyboard compares equal to the one with the test changes; `compare`
+reports all 13 differences between before and after the test changes. Putting the committed files back (build, update, reset) gives a keyboard equal to the one before the test. Then the whole script once more, unattended: ROUND TRIP OK and RESTORED (four Bluetooth updates in all, no retry). Found on the way: the reset timed out at 5 s (fixed, see above), and `&kp F13` is refused (beyond the HID range this firmware reports), so test-changes uses F12.
+Update dialog: the whole flow in the browser (mock); the host's process handling with a failing
+script (stderr streamed, exit code reported) and with a real `build.ps1` (lines arrive while it runs, exit 0 reported).
+
+Not tried yet: the Update button in the real window against the keyboard.
 
 ### Phase 5: device settings (2026-12-01)
 

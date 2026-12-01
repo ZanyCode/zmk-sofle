@@ -10,7 +10,7 @@
 
 import { exportBehaviorNodes, slotLabels, type BehaviorExport } from "./exportBehaviors";
 import { exportCombos, type CombosExport } from "./exportCombos";
-import { keyNamesUsedIn, zmkKeyName } from "./keycodes";
+import { canonicalKeyNames, keyNamesUsedIn, zmkKeyName } from "./keycodes";
 import type { BehaviorDetails, Binding, Keymap } from "./types";
 
 export interface ExportResult {
@@ -211,6 +211,25 @@ function formatRows(cells: string[], rows: number[], indent: string): string {
   return lines.map((line) => indent + line.map((c, col) => c.padEnd(widths[col])).join("  ").trimEnd()).join("\n");
 }
 
+/** Devicetree source without comments and whitespace differences: equal tokens, same meaning. */
+const tokens = (s: string) => s.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ").split(/\s+/).filter(Boolean).join(" ");
+
+/** What a layer node says (name, bindings cell by cell, knob), however it is formatted. */
+function layerContent(node: string): string {
+  const code = node.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ");
+  const cells = (prop: string) => {
+    const v = new RegExp(`(?<![-\\w])${prop}\\s*=\\s*<([^>]*)>`).exec(code)?.[1];
+    return v === undefined ? "" : v.split("&").map((c) => tokens(canonicalKeyNames(c))).filter(Boolean).join(" & ");
+  };
+  return JSON.stringify([
+    /^\s*([\w-]+)/.exec(code)?.[1],
+    /display-name\s*=\s*"([^"]*)"/.exec(code)?.[1] ?? "",
+    cells("bindings"),
+    cells("sensor-bindings"),
+    /status\s*=\s*"reserved"/.test(code),
+  ]);
+}
+
 const nodeName = (name: string) => name.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "layer";
 
 export function exportKeymap(
@@ -250,7 +269,8 @@ export function exportKeymap(
     const original = node.children[layer.id];
     const isNew = !original || original.name.startsWith("reserved");
     const name = unique(isNew ? nodeName(layer.name || `layer_${layerIds.get(layer.id)}`) : original.name);
-    const lines: string[] = [...(isNew ? [] : original.comments).map((c) => childIndent + c), `${childIndent}${name} {`];
+    const comments = (isNew ? [] : original.comments).map((c) => childIndent + c);
+    const lines: string[] = [`${childIndent}${name} {`];
     if (layer.name) lines.push(`${propIndent}display-name = "${layer.name.replace(/"/g, "'")}";`);
     lines.push(`${propIndent}bindings = <`, formatRows(layer.bindings.map((b) => writer.binding(b)), shape.rows, shape.indent), `${propIndent}>;`);
     const sensors = layer.sensorBindings ?? [];
@@ -259,25 +279,42 @@ export function exportKeymap(
       lines.push(`${propIndent}sensor-bindings = <${cells.join(" ")}>;`);
     }
     lines.push(`${childIndent}};`);
-    blocks.push(lines.join("\n"));
+    // An unchanged layer keeps its text (alignment, property order, comments inside), so the file
+    // only changes where the keyboard does.
+    const kept = isNew ? undefined : text.slice(original.start, original.end);
+    const block = kept !== undefined && layerContent(kept) === layerContent(lines.join("\n")) ? kept : lines.join("\n");
+    blocks.push([...comments, block].join("\n"));
   }
+  // Free slots the file already has (and no layer took) stay as they are.
+  const takenIds = new Set(keymap.layers.map((l) => l.id));
+  const spare = node.children.filter((c, i) => !takenIds.has(i) && /status\s*=\s*"reserved"/.test(text.slice(c.start, c.end)));
 
   const free = keymap.availableLayers;
   if (free > 0) {
     const reserved: string[] = [];
     for (let i = 0; i < free; i++) {
+      const old = spare[i];
+      if (old && !used.has(old.name)) {
+        used.add(old.name);
+        reserved.push([...old.comments.map((c) => childIndent + c), text.slice(old.start, old.end)].join("\n"));
+        continue;
+      }
       const name = unique(`reserved_${i + 1}`);
       const body = hasEmptyLayer
         ? `${propIndent}bindings = <EMPTY_LAYER>;`
         : `${propIndent}bindings = <\n${formatRows(Array(keymap.layers[0]?.bindings.length ?? 0).fill("&trans"), shape.rows, shape.indent)}\n${propIndent}>;`;
       reserved.push(`${childIndent}${name} {\n${propIndent}status = "reserved";\n${body}\n${childIndent}};`);
     }
-    reserved[0] = `${childIndent}// Free slots for layers added in the management app (or ZMK Studio).\n` + reserved[0];
+    const note = "// Free slots for layers added in the management app (or ZMK Studio).";
+    if (!reserved[0].includes(note)) reserved[0] = `${childIndent}${note}\n` + reserved[0];
     blocks.push(...reserved);
   }
 
   const keymapIndent = indentOf(text, node.open);
-  const body = `{\n${childIndent}compatible = "zmk,keymap";\n\n${blocks.join("\n\n")}\n${keymapIndent}}`;
+  const rebuilt = `{\n${childIndent}compatible = "zmk,keymap";\n\n${blocks.join("\n\n")}\n${keymapIndent}}`;
+  // Nothing changed in the node (free slots and spacing included): it stays exactly as it is.
+  const unchanged = text.slice(node.open, node.close + 1);
+  const body = tokens(unchanged) === tokens(rebuilt) ? unchanged : rebuilt;
   let before = text.slice(0, node.open);
   let after = text.slice(node.close + 1);
 
