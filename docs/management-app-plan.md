@@ -143,6 +143,12 @@ Newest first. Each entry says what is done, what is verified on the keyboard, an
   to 4.20 V. Everything that shows a level follows without changes: the app's rings and bars,
   the tray bars, Windows' battery level, the LED battery bar. Numbers stay in volts.
 
+Verified: the function compiled and run on the host (gcc in the build container): 4.15 V 95 %,
+3.968 V 73 %, 3.84 V 50 %, 3.675 V 9 % (the line gave 30 %), monotonic from 3.0 to 4.3 V;
+`update.ps1 -ForceBluetooth` (both halves on 2539c9cd8843, 75 s); `sofle selftest` all passed
+(both percentages 1-100, voltages 4.15 V / 4.13 V). Not seen: a level low enough on the keyboard
+to tell the curve from the line by eye (at 4.1 V they differ by about one point).
+
 ### Battery voltage instead of percentage (2026-12-02)
 
 - Why: the tray showed left 80 %, right 70 % after half a day, but 94 % / 93 % minutes later. The
