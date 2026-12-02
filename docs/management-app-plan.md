@@ -135,6 +135,34 @@ processors.
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
 
+### Battery voltage instead of percentage (2026-12-02)
+
+- Why: the tray showed left 80 %, right 70 % after half a day, but 94 % / 93 % minutes later. The
+  reading had been taken while the battery bar's LEDs were lit (on waking from idle the battery
+  timer fired at once, at the same moment as the bar), which pulls the voltage down by up to
+  0.15 V. And the percentage itself is a straight line from 3.45 V to 4.20 V: about right above
+  50 %, far too optimistic below (30 % shown is about 10 % on a LiPo curve).
+- Firmware: each half keeps its last reading in millivolts (`zmk_battery_millivolts()`) and raises
+  `zmk_battery_state_changed` (new field `millivolts`) also when it moved by 10 mV. The right half
+  sends it over a new split characteristic `ZMK_SPLIT_BT_BATTERY_MV_UUID` (0x102: mV little
+  endian, level), read after connecting and notified; events from the standard Battery Service
+  carry `ZMK_SPLIT_BATTERY_MV_UNCHANGED`. `device.Half.battery_millivolts` and
+  `live.Battery.millivolts` carry it to the app. The first reading after idle waits until the
+  battery bar is over (`battery_bar_ms` + 1 s).
+- Shown as volts: Overview rings, sidebar, tray tooltip, app log, `sofle status`, the Battery
+  Text key (`L:3.92V R:3.87V`). The percentage stays for the standard Battery Service (Windows),
+  the LED battery bar, and to fill the rings and tray bars. `sofle selftest` checks both voltages
+  are 3.0-4.3 V.
+
+Verified on the keyboard: `update.ps1 -ForceBluetooth` (both halves on 67286346daa0, 81 s);
+`sofle status` left 4.14 V, right 4.13 V (the right half's through the new characteristic);
+`sofle selftest` all passed; installed tray copy logs "left 4.15 V, right 4.14 V". UI on mock
+data checked (rings and sidebar in volts).
+Not seen: a live battery event in volts, the Battery Text key typing, the delayed first reading
+after idle. Open: the first reading after a restart still overlaps the start-up battery bar
+(read 92 % / 91 % right after the update, against 94 % / 93 % before); the next one, a minute
+later, replaces it.
+
 ### Tray icon and autostart (2026-12-01)
 
 - `KeyboardService` (host) owns the one connection, shared by the tray icon and the window: every
