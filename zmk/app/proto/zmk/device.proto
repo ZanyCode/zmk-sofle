@@ -72,10 +72,10 @@ enum Output {
 message Half {
     // The left half is always connected.
     bool connected = 1;
-    // State of charge in percent; 0 while unknown (right half not connected yet).
+    // State of charge in percent, estimated from a LiPo's resting-voltage curve; 0 while unknown
+    // (right half not connected yet).
     uint32 battery_percent = 2;
-    // Battery voltage in millivolts; 0 while unknown. The app shows this, not the percentage
-    // (a straight line from 3.45 V to 4.20 V, which does not follow a LiPo's discharge curve).
+    // Battery voltage in millivolts; 0 while unknown. The number the app shows.
     uint32 battery_millivolts = 3;
 }
 

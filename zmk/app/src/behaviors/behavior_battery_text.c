@@ -84,8 +84,7 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
     const uint32_t tap_ms = 20;
     const uint32_t wait_ms = 30;
 
-    // Local addition: the voltage instead of the percentage (which is a straight line from
-    // 3.45 V to 4.20 V and does not follow a LiPo's discharge curve).
+    // Local addition: the voltage instead of the percentage (only an estimate from a LiPo curve).
     uint16_t local_mv = zmk_battery_millivolts();
 
     uint16_t peripheral_mv = 0;

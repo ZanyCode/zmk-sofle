@@ -425,7 +425,7 @@ static void PrintInfo(Zmk.Device.Info info)
 
 static void PrintStatus(Zmk.Device.Status status)
 {
-    // Volts, not the firmware's percentage (a straight line from 3.45 V to 4.20 V).
+    // Volts, for doing the arithmetic yourself; the percentage is an estimate from a LiPo curve.
     static string Volts(uint mv) => mv == 0 ? "unknown" : (mv / 1000.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " V";
     Console.WriteLine($"Left half:   battery {Volts(status.Left?.BatteryMillivolts ?? 0)}");
     Console.WriteLine(status.Right?.Connected == true

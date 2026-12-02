@@ -135,6 +135,14 @@ processors.
 
 Newest first. Each entry says what is done, what is verified on the keyboard, and what is next.
 
+### Battery percentage from a LiPo curve (2026-12-02)
+
+- `lithium_ion_mv_to_pct` (battery_common.c, used by the VDDH driver; the copy in battery.c for
+  the voltage fetch mode) looks the voltage up in a LiPo resting-voltage table (5 % steps,
+  4.20 V 100 % to 3.27 V 0 %) and interpolates, instead of upstream's straight line from 3.45 V
+  to 4.20 V. Everything that shows a level follows without changes: the app's rings and bars,
+  the tray bars, Windows' battery level, the LED battery bar. Numbers stay in volts.
+
 ### Battery voltage instead of percentage (2026-12-02)
 
 - Why: the tray showed left 80 %, right 70 % after half a day, but 94 % / 93 % minutes later. The

@@ -25,8 +25,8 @@ public sealed class KeyboardService : IAsyncDisposable
 
     public RpcClient? Client => _client;
 
-    /// <summary>Battery levels in percent, only for the tray's bars (the firmware's percentage is a
-    /// straight line from 3.45 V to 4.20 V); null while unknown (not connected, right half away).</summary>
+    /// <summary>Battery levels in percent (the firmware's estimate from a LiPo curve), for the tray's
+    /// bars; null while unknown (not connected, right half away).</summary>
     public int? LeftBattery { get; private set; }
     public int? RightBattery { get; private set; }
     /// <summary>Battery voltages in millivolts, what the app shows; null while unknown.</summary>

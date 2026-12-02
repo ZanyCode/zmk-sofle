@@ -58,17 +58,29 @@ static const struct device *battery;
 #endif
 
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING_FETCH_MODE_LITHIUM_VOLTAGE)
+// Local change: a LiPo's discharge curve instead of a straight line from 3.45 V to 4.20 V; the
+// same table as lithium_ion_mv_to_pct in module/drivers/sensor/battery/battery_common.c.
+static const struct {
+    int16_t mv;
+    uint8_t pct;
+} lipo_curve[] = {
+    {4200, 100}, {4150, 95}, {4110, 90}, {4080, 85}, {4020, 80}, {3980, 75}, {3950, 70},
+    {3910, 65},  {3870, 60}, {3850, 55}, {3840, 50}, {3820, 45}, {3800, 40}, {3790, 35},
+    {3770, 30},  {3750, 25}, {3730, 20}, {3710, 15}, {3690, 10}, {3610, 5},  {3270, 0},
+};
+
 static uint8_t lithium_ion_mv_to_pct(int16_t bat_mv) {
-    // Simple linear approximation of a battery based off adafruit's discharge graph:
-    // https://learn.adafruit.com/li-ion-and-lipoly-batteries/voltages
-
-    if (bat_mv >= 4200) {
+    if (bat_mv >= lipo_curve[0].mv) {
         return 100;
-    } else if (bat_mv <= 3450) {
-        return 0;
     }
-
-    return bat_mv * 2 / 15 - 459;
+    for (size_t i = 1; i < ARRAY_SIZE(lipo_curve); i++) {
+        if (bat_mv >= lipo_curve[i].mv) {
+            int hi_mv = lipo_curve[i - 1].mv, lo_mv = lipo_curve[i].mv;
+            int hi_pct = lipo_curve[i - 1].pct, lo_pct = lipo_curve[i].pct;
+            return lo_pct + (bat_mv - lo_mv) * (hi_pct - lo_pct) / (hi_mv - lo_mv);
+        }
+    }
+    return 0;
 }
 
 #endif // IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING_FETCH_MODE_LITHIUM_VOLTAGE)
