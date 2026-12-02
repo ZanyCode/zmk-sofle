@@ -64,81 +64,49 @@ static int queue_char(const struct zmk_behavior_binding_event *event, uint32_t k
     return 0;
 }
 
-// Queue a percentage value (0-100) as text
-static int queue_percentage(const struct zmk_behavior_binding_event *event, uint8_t percentage,
-                            uint32_t tap_ms, uint32_t wait_ms) {
-    if (percentage >= 100) {
-        queue_char(event, digit_to_keycode(1), tap_ms, wait_ms);
-        queue_char(event, digit_to_keycode(0), tap_ms, wait_ms);
-        queue_char(event, digit_to_keycode(0), tap_ms, wait_ms);
-    } else if (percentage >= 10) {
-        uint8_t tens = percentage / 10;
-        uint8_t ones = percentage % 10;
-        queue_char(event, digit_to_keycode(tens), tap_ms, wait_ms);
-        queue_char(event, digit_to_keycode(ones), tap_ms, wait_ms);
-    } else {
-        queue_char(event, digit_to_keycode(percentage), tap_ms, wait_ms);
+// Queue a battery voltage as volts with two decimals ("3.92"), or "?" while unknown.
+static void queue_volts(const struct zmk_behavior_binding_event *event, uint16_t millivolts,
+                        uint32_t tap_ms, uint32_t wait_ms) {
+    if (millivolts == 0) {
+        queue_char(event, QUESTION, tap_ms, wait_ms);
+        return;
     }
 
-    return 0;
+    uint16_t centivolts = (millivolts + 5) / 10;
+    queue_char(event, digit_to_keycode((centivolts / 100) % 10), tap_ms, wait_ms);
+    queue_char(event, DOT, tap_ms, wait_ms);
+    queue_char(event, digit_to_keycode((centivolts / 10) % 10), tap_ms, wait_ms);
+    queue_char(event, digit_to_keycode(centivolts % 10), tap_ms, wait_ms);
 }
 
 static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
                                      struct zmk_behavior_binding_event event) {
-    printk("YOOOOOOOOOOOOOO");
-    LOG_DBG("Battery text behavior pressed");
-
     const uint32_t tap_ms = 20;
     const uint32_t wait_ms = 30;
 
-    // Get local (central) battery level
-    uint8_t local_battery = zmk_battery_state_of_charge();
-    LOG_DBG("Local battery level: %d%%", local_battery);
+    // Local addition: the voltage instead of the percentage (which is a straight line from
+    // 3.45 V to 4.20 V and does not follow a LiPo's discharge curve).
+    uint16_t local_mv = zmk_battery_millivolts();
 
-    // Get peripheral battery level
-    uint8_t peripheral_battery = 0;
+    uint16_t peripheral_mv = 0;
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
-    int ret = zmk_split_central_get_peripheral_battery_level(0, &peripheral_battery);
-    if (ret < 0) {
-        LOG_WRN("Failed to get peripheral battery level: %d", ret);
-        peripheral_battery = 0;
-    } else {
-        LOG_DBG("Peripheral battery level: %d%%", peripheral_battery);
+    if (zmk_split_central_get_peripheral_battery_millivolts(0, &peripheral_mv) < 0) {
+        peripheral_mv = 0;
     }
-#else
-    LOG_DBG("Split battery fetching not enabled, peripheral will show 0%%");
 #endif
 
-    // Output format: "L:XX% R:YY%"
-
-    // "L"
+    // Output format: "L:3.92V R:3.87V"
     queue_char(&event, L, tap_ms, wait_ms);
-
-    // ":"
     queue_char(&event, COLON, tap_ms, wait_ms);
-
-    // Local battery percentage
-    queue_percentage(&event, local_battery, tap_ms, wait_ms);
-
-    // "%"
-    queue_char(&event, PERCENT, tap_ms, wait_ms);
-
-    // " " (space)
+    queue_volts(&event, local_mv, tap_ms, wait_ms);
+    queue_char(&event, LS(V), tap_ms, wait_ms);
     queue_char(&event, SPACE, tap_ms, wait_ms);
-
-    // "R"
     queue_char(&event, R, tap_ms, wait_ms);
-
-    // ":"
     queue_char(&event, COLON, tap_ms, wait_ms);
+    queue_volts(&event, peripheral_mv, tap_ms, wait_ms);
+    queue_char(&event, LS(V), tap_ms, wait_ms);
 
-    // Peripheral battery percentage
-    queue_percentage(&event, peripheral_battery, tap_ms, wait_ms);
-
-    // "%"
-    queue_char(&event, PERCENT, tap_ms, wait_ms);
-
-    LOG_DBG("Battery text output queued: L:%d%% R:%d%%", local_battery, peripheral_battery);
+    LOG_DBG("Battery text output queued: L:%u mV R:%u mV", local_mv, peripheral_mv);
 
     return ZMK_BEHAVIOR_OPAQUE;
 }

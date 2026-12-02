@@ -268,8 +268,8 @@ export function createMockHost(): Host {
   };
 
   const status = (): DeviceStatus => ({
-    left: { connected: true, batteryPercent: left },
-    right: { connected: true, batteryPercent: right },
+    left: { connected: true, batteryPercent: left, batteryMillivolts: Math.round(3450 + left * 7.5) },
+    right: { connected: true, batteryPercent: right, batteryMillivolts: Math.round(3450 + right * 7.5) },
     output: "OUTPUT_USB",
     bleProfile: 0,
     bleProfileConnected: true,

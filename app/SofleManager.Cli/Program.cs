@@ -425,9 +425,11 @@ static void PrintInfo(Zmk.Device.Info info)
 
 static void PrintStatus(Zmk.Device.Status status)
 {
-    Console.WriteLine($"Left half:   battery {status.Left?.BatteryPercent}%");
+    // Volts, not the firmware's percentage (a straight line from 3.45 V to 4.20 V).
+    static string Volts(uint mv) => mv == 0 ? "unknown" : (mv / 1000.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " V";
+    Console.WriteLine($"Left half:   battery {Volts(status.Left?.BatteryMillivolts ?? 0)}");
     Console.WriteLine(status.Right?.Connected == true
-        ? $"Right half:  connected, battery {status.Right.BatteryPercent}%"
+        ? $"Right half:  connected, battery {Volts(status.Right.BatteryMillivolts)}"
         : "Right half:  not connected");
     Console.WriteLine($"Output:      {status.Output}, Bluetooth profile {status.BleProfile + 1} ({(status.BleProfileConnected ? "connected" : "not connected")})");
     Console.WriteLine($"USB power:   {(status.UsbPowered ? "yes" : "no")}");
@@ -554,6 +556,10 @@ static async Task<int> SelfTest(RpcClient client)
         var status = await client.GetStatusAsync();
         if (status.Left == null || status.Left.BatteryPercent is 0 or > 100) return $"left battery {status.Left?.BatteryPercent}";
         if (status.Right?.Connected == true && status.Right.BatteryPercent is 0 or > 100) return $"right battery {status.Right.BatteryPercent}";
+        // A LiPo reads 3.0-4.3 V; 0 means the voltage did not come through.
+        if (status.Left.BatteryMillivolts is < 3000 or > 4300) return $"left battery {status.Left.BatteryMillivolts} mV";
+        if (status.Right?.Connected == true && status.Right.BatteryMillivolts is < 3000 or > 4300)
+            return $"right battery {status.Right.BatteryMillivolts} mV (split voltage characteristic)";
         return null;
     });
     await Check("20 requests in a row", async () =>

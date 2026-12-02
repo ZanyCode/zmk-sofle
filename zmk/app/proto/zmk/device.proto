@@ -74,6 +74,9 @@ message Half {
     bool connected = 1;
     // State of charge in percent; 0 while unknown (right half not connected yet).
     uint32 battery_percent = 2;
+    // Battery voltage in millivolts; 0 while unknown. The app shows this, not the percentage
+    // (a straight line from 3.45 V to 4.20 V, which does not follow a LiPo's discharge curve).
+    uint32 battery_millivolts = 3;
 }
 
 message Status {

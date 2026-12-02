@@ -56,6 +56,8 @@ struct peripheral_slot {
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
     struct bt_gatt_subscribe_params batt_lvl_subscribe_params;
     struct bt_gatt_read_params batt_lvl_read_params;
+    struct bt_gatt_subscribe_params batt_mv_subscribe_params;
+    struct bt_gatt_read_params batt_mv_read_params;
 #endif /* IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING) */
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
     uint16_t update_hid_indicators;
@@ -231,6 +233,9 @@ int release_peripheral_slot(int index) {
     slot->device_config_handle = 0;
     slot->device_config_writing = false;
     zmk_device_config_on_peripheral_lost();
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
+    slot->batt_mv_subscribe_params.value_handle = 0;
+#endif
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
     slot->update_hid_indicators = 0;
 #endif // IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
@@ -538,12 +543,55 @@ static uint8_t split_central_battery_level_notify_func(struct bt_conn *conn,
         .event = {.type = ZMK_SPLIT_TRANSPORT_PERIPHERAL_EVENT_TYPE_BATTERY_EVENT,
                   .data = {.battery_event = {
                                .level = battery_level,
+                               .millivolts = ZMK_SPLIT_BATTERY_MV_UNCHANGED,
                            }}}};
 
     k_msgq_put(&peripheral_event_msgq, &ev, K_NO_WAIT);
     k_work_submit(&peripheral_event_work);
 
     return BT_GATT_ITER_CONTINUE;
+}
+
+// Local addition: the peripheral's battery voltage characteristic, {mV lo, mV hi, %}; notified
+// and read once after connecting.
+static void split_central_battery_mv_event(struct bt_conn *conn, const void *data,
+                                           uint16_t length) {
+    if (!data || length < 3) {
+        return;
+    }
+    const uint8_t *bytes = data;
+    struct peripheral_event_wrapper ev = {
+        .source = peripheral_slot_index_for_conn(conn),
+        .event = {.type = ZMK_SPLIT_TRANSPORT_PERIPHERAL_EVENT_TYPE_BATTERY_EVENT,
+                  .data = {.battery_event = {
+                               .level = bytes[2],
+                               .millivolts = sys_get_le16(bytes),
+                           }}}};
+
+    k_msgq_put(&peripheral_event_msgq, &ev, K_NO_WAIT);
+    k_work_submit(&peripheral_event_work);
+}
+
+static uint8_t split_central_battery_mv_notify_func(struct bt_conn *conn,
+                                                    struct bt_gatt_subscribe_params *params,
+                                                    const void *data, uint16_t length) {
+    if (!data) {
+        params->value_handle = 0U;
+        return BT_GATT_ITER_STOP;
+    }
+    split_central_battery_mv_event(conn, data, length);
+    return BT_GATT_ITER_CONTINUE;
+}
+
+static uint8_t split_central_battery_mv_read_func(struct bt_conn *conn, uint8_t err,
+                                                  struct bt_gatt_read_params *params,
+                                                  const void *data, uint16_t length) {
+    if (err > 0) {
+        LOG_WRN("Reading the peripheral battery voltage failed (%u)", err);
+        return BT_GATT_ITER_STOP;
+    }
+    split_central_battery_mv_event(conn, data, length);
+    return BT_GATT_ITER_STOP;
 }
 
 static uint8_t split_central_battery_level_read_func(struct bt_conn *conn, uint8_t err,
@@ -582,6 +630,7 @@ static uint8_t split_central_battery_level_read_func(struct bt_conn *conn, uint8
         .event = {.type = ZMK_SPLIT_TRANSPORT_PERIPHERAL_EVENT_TYPE_BATTERY_EVENT,
                   .data = {.battery_event = {
                                .level = battery_level,
+                               .millivolts = ZMK_SPLIT_BATTERY_MV_UNCHANGED,
                            }}}};
 
     k_msgq_put(&peripheral_event_msgq, &ev, K_NO_WAIT);
@@ -769,6 +818,21 @@ static uint8_t split_central_chrc_discovery_func(struct bt_conn *conn,
             slot->batt_lvl_read_params.single.handle = bt_gatt_attr_value_handle(attr);
             slot->batt_lvl_read_params.single.offset = 0;
             bt_gatt_read(conn, &slot->batt_lvl_read_params);
+        } else if (!bt_uuid_cmp(((struct bt_gatt_chrc *)attr->user_data)->uuid,
+                                BT_UUID_DECLARE_128(ZMK_SPLIT_BT_BATTERY_MV_UUID))) {
+            LOG_DBG("Found battery voltage characteristic");
+            slot->batt_mv_subscribe_params.disc_params = &slot->sub_discover_params;
+            slot->batt_mv_subscribe_params.end_handle = slot->discover_params.end_handle;
+            slot->batt_mv_subscribe_params.value_handle = bt_gatt_attr_value_handle(attr);
+            slot->batt_mv_subscribe_params.notify = split_central_battery_mv_notify_func;
+            slot->batt_mv_subscribe_params.value = BT_GATT_CCC_NOTIFY;
+            split_central_subscribe(conn, &slot->batt_mv_subscribe_params);
+
+            slot->batt_mv_read_params.func = split_central_battery_mv_read_func;
+            slot->batt_mv_read_params.handle_count = 1;
+            slot->batt_mv_read_params.single.handle = bt_gatt_attr_value_handle(attr);
+            slot->batt_mv_read_params.single.offset = 0;
+            bt_gatt_read(conn, &slot->batt_mv_read_params);
 #endif /* IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING) */
         }
         break;
@@ -831,7 +895,8 @@ static uint8_t split_central_chrc_discovery_func(struct bt_conn *conn,
     subscribed = subscribed && slot->update_hid_indicators;
 #endif // IS_ENABLED(CONFIG_ZMK_SPLIT_PERIPHERAL_HID_INDICATORS)
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
-    subscribed = subscribed && slot->batt_lvl_subscribe_params.value_handle;
+    subscribed = subscribed && slot->batt_lvl_subscribe_params.value_handle &&
+                 slot->batt_mv_subscribe_params.value_handle;
 #endif /* IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING) */
 #if IS_ENABLED(CONFIG_ZMK_INPUT_SPLIT)
     for (size_t i = 0; i < ARRAY_SIZE(peripheral_input_slots); i++) {

@@ -21,6 +21,8 @@ export type Output = "OUTPUT_NONE" | "OUTPUT_USB" | "OUTPUT_BLE";
 export interface Half {
   connected: boolean;
   batteryPercent: number;
+  /** 0 or missing while unknown. */
+  batteryMillivolts?: number;
 }
 
 export interface DeviceStatus {
@@ -232,7 +234,7 @@ export interface LiveNotification {
   position?: { position: number; pressed: boolean };
   activeLayers?: number;
   keycode?: { usagePage: number; keycode: number; pressed: boolean; implicitModifiers: number };
-  battery?: { right: boolean; percent: number };
+  battery?: { right: boolean; percent: number; millivolts?: number };
 }
 
 export interface KeymapRequest {

@@ -273,7 +273,10 @@ class Keyboard {
       this.#onKeycode(live.keycode);
     } else if (live.battery && this.status) {
       const half = live.battery.right ? this.status.right : this.status.left;
-      if (half) half.batteryPercent = live.battery.percent;
+      if (half) {
+        half.batteryPercent = live.battery.percent;
+        half.batteryMillivolts = live.battery.millivolts ?? 0;
+      }
     }
   }
 

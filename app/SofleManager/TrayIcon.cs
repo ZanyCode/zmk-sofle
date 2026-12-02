@@ -45,10 +45,10 @@ public sealed class TrayIcon : IDisposable
         bool connected = _service.Client != null;
         int? left = _service.LeftBattery, right = _service.RightBattery;
 
-        string Level(int? percent) => percent is int p ? $"{p} %" : "–";
+        string Level(int? millivolts) => millivolts is int ? KeyboardService.Volts(millivolts) : "–";
         _icon.Text = !connected
             ? "Sofle: not connected"
-            : $"Sofle: left {Level(left)}, right {Level(right)}{(_service.Client!.IsBluetooth ? "" : " (USB)")}";
+            : $"Sofle: left {Level(_service.LeftMillivolts)}, right {Level(_service.RightMillivolts)}{(_service.Client!.IsBluetooth ? "" : " (USB)")}";
 
         var old = _handle;
         using (var bitmap = Draw(connected, left, right))

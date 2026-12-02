@@ -55,4 +55,6 @@ message Battery {
     // false: left (central) half, true: right half.
     bool right = 1;
     uint32 percent = 2;
+    // Battery voltage in millivolts; 0 while unknown.
+    uint32 millivolts = 3;
 }

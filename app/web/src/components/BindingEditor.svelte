@@ -133,7 +133,7 @@
     "behavior-key-repeat": "Sends the last key again.",
     "behavior-sticky-key": "Holds the key for the next key press.",
     "behavior-key-toggle": "Presses the key until it is pressed again.",
-    "behavior-battery-text": "Types the battery level of both halves.",
+    "behavior-battery-text": "Types the battery voltage of both halves (L:3.92V R:3.87V).",
   };
 </script>
 

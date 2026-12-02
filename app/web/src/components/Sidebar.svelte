@@ -1,5 +1,6 @@
 <script lang="ts">
   import { keyboard } from "../lib/keyboard.svelte";
+  import { volts } from "../lib/battery";
   import type { Page } from "../lib/pages";
 
   let { page = $bindable() }: { page: Page } = $props();
@@ -21,6 +22,8 @@
   const connected = $derived(keyboard.state === "connected");
   const left = $derived(keyboard.status?.left?.batteryPercent ?? null);
   const right = $derived(keyboard.status?.right?.connected ? keyboard.status.right.batteryPercent : null);
+  const leftMv = $derived(keyboard.status?.left?.batteryMillivolts ?? null);
+  const rightMv = $derived(keyboard.status?.right?.connected ? (keyboard.status.right.batteryMillivolts ?? null) : null);
   const via = $derived(keyboard.description.startsWith("Bluetooth") ? "Bluetooth" : "USB");
 </script>
 
@@ -59,10 +62,10 @@
         <div class="bars">
           <span>Left</span>
           <span class="bar"><span style:width="{left ?? 0}%"></span></span>
-          <span class="pct">{left === null ? "–" : `${left}%`}</span>
+          <span class="pct">{volts(leftMv)}</span>
           <span>Right</span>
           <span class="bar"><span style:width="{right ?? 0}%"></span></span>
-          <span class="pct">{right === null ? "–" : `${right}%`}</span>
+          <span class="pct">{volts(rightMv)}</span>
         </div>
       {/if}
     </div>

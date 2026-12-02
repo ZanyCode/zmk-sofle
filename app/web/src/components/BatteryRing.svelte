@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Battery level as a ring; colour by level.
-  let { percent, size = 112, dim = false }: { percent: number | null; size?: number; dim?: boolean } = $props();
+  // Battery as a ring: filled and coloured by the firmware's percentage, labelled with the voltage
+  // (see lib/battery.ts).
+  let { percent, millivolts = null, size = 112, dim = false }: { percent: number | null; millivolts?: number | null; size?: number; dim?: boolean } = $props();
 
   const stroke = $derived(size >= 100 ? 9 : 6);
   const r = $derived((size - stroke) / 2);
@@ -29,7 +30,7 @@
     {#if percent === null}
       <span class="value muted">–</span>
     {:else}
-      <span class="value" style:font-size="{Math.round(size / 4.4)}px">{value}<small>%</small></span>
+      <span class="value" style:font-size="{Math.round(size / 4.4)}px">{millivolts ? (millivolts / 1000).toFixed(2) : "–"}<small>V</small></span>
     {/if}
     {#if size >= 100}<span class="caption">Battery</span>{/if}
   </div>

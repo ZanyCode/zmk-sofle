@@ -55,4 +55,7 @@ int zmk_split_central_get_peripheral_firmware_commit(uint8_t source, char *buf, 
 
 int zmk_split_central_get_peripheral_battery_level(uint8_t source, uint8_t *level);
 
+// Local addition: the peripheral's battery voltage, 0 while unknown.
+int zmk_split_central_get_peripheral_battery_millivolts(uint8_t source, uint16_t *millivolts);
+
 #endif // IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)

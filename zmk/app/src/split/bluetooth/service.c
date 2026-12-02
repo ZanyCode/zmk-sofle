@@ -135,6 +135,23 @@ static ssize_t split_svc_device_config_write(struct bt_conn *conn, const struct 
     return len;
 }
 
+#if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+
+// Local addition: battery voltage and level for the central, {mV lo, mV hi, %}.
+static uint8_t battery_mv_value[3];
+
+static void battery_mv_ccc(const struct bt_gatt_attr *attr, uint16_t value) {
+    LOG_DBG("Battery voltage notifications %s", value == BT_GATT_CCC_NOTIFY ? "on" : "off");
+}
+
+static ssize_t split_svc_battery_mv(struct bt_conn *conn, const struct bt_gatt_attr *attrs,
+                                    void *buf, uint16_t len, uint16_t offset) {
+    return bt_gatt_attr_read(conn, attrs, buf, len, offset, battery_mv_value,
+                             sizeof(battery_mv_value));
+}
+
+#endif // IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+
 static uint8_t selected_phys_layout = 0;
 
 static void split_svc_select_phys_layout_callback(struct k_work *work) {
@@ -238,6 +255,12 @@ BT_GATT_SERVICE_DEFINE(
                            BT_GATT_PERM_WRITE_ENCRYPT | BT_GATT_PERM_READ_ENCRYPT,
                            split_svc_get_selected_phys_layout, split_svc_select_phys_layout,
                            NULL),
+#if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+    BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(ZMK_SPLIT_BT_BATTERY_MV_UUID),
+                           BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY, BT_GATT_PERM_READ_ENCRYPT,
+                           split_svc_battery_mv, NULL, NULL),
+    BT_GATT_CCC(battery_mv_ccc, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT),
+#endif
     // Before the firmware commit: the central stops discovering when it has found that one.
     BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(ZMK_SPLIT_BT_DEVICE_CONFIG_UUID),
                            BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE | BT_GATT_CHRC_WRITE_WITHOUT_RESP,
@@ -413,6 +436,24 @@ static int zmk_split_bt_report_input(uint8_t reg, uint8_t type, uint16_t code, i
 
 #endif /* IS_ENABLED(CONFIG_ZMK_INPUT_SPLIT) */
 
+#if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+
+static void send_battery_mv_callback(struct k_work *work) {
+    const struct bt_gatt_attr *attr = bt_gatt_find_by_uuid(
+        split_svc.attrs, split_svc.attr_count, BT_UUID_DECLARE_128(ZMK_SPLIT_BT_BATTERY_MV_UUID));
+    if (!attr) {
+        return;
+    }
+    int err = bt_gatt_notify(NULL, attr, battery_mv_value, sizeof(battery_mv_value));
+    if (err && err != -ENOTCONN) {
+        LOG_DBG("Error notifying the battery voltage %d", err);
+    }
+}
+
+static K_WORK_DEFINE(service_battery_mv_notify_work, send_battery_mv_callback);
+
+#endif // IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+
 static int service_init(void) {
     static const struct k_work_queue_config queue_config = {
         .name = "Split Peripheral Notification Queue"};
@@ -451,7 +492,11 @@ int zmk_split_transport_peripheral_bt_report_event(
 
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
     case ZMK_SPLIT_TRANSPORT_PERIPHERAL_EVENT_TYPE_BATTERY_EVENT:
-        // The BLE transport uses standard BAS service for propagation, so just return success here.
+        // The level goes through the standard BAS service; the voltage (local addition) through
+        // its own characteristic.
+        sys_put_le16(ev->data.battery_event.millivolts, battery_mv_value);
+        battery_mv_value[2] = ev->data.battery_event.level;
+        k_work_submit_to_queue(&service_work_q, &service_battery_mv_notify_work);
         return 0;
 #endif
     default:

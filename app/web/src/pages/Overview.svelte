@@ -87,7 +87,7 @@
   <section class="card half" aria-label="Left half">
     <div class="half-head"><h2>Left half</h2><span class="tag accent">Central</span></div>
     <div class="battery">
-      <BatteryRing percent={status?.left?.batteryPercent ?? null} size={72} />
+      <BatteryRing percent={status?.left?.batteryPercent ?? null} millivolts={status?.left?.batteryMillivolts ?? null} size={72} />
       <div class="power">{status ? (status.usbPowered ? "Charging over USB" : "On battery") : "–"}</div>
     </div>
     <dl>
@@ -102,7 +102,7 @@
       {#if status?.right?.connected}<span class="tag ok">Linked</span>{:else}<span class="tag warn">Not linked</span>{/if}
     </div>
     <div class="battery">
-      <BatteryRing percent={status?.right?.connected ? status.right.batteryPercent : null} size={72} />
+      <BatteryRing percent={status?.right?.connected ? status.right.batteryPercent : null} millivolts={status?.right?.connected ? (status.right.batteryMillivolts ?? null) : null} size={72} />
       <div class="power">{status?.right?.connected ? "On battery" : "Waiting for the right half"}</div>
     </div>
     <dl>

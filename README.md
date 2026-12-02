@@ -113,7 +113,11 @@ right-click for Exit. Closing the window leaves the app in the tray.
 
 The app connects by itself over Bluetooth as soon as Windows is connected to the keyboard, and
 reads the batteries then and every 5 minutes (one small request; nothing keeps the keyboard
-awake). The window takes that connection over; for USB, plug the left half in and Connect. Its
+awake). Batteries show as voltage (app, tray tooltip, `sofle status`, the Battery Text key): the
+firmware's percentage is a straight line from 3.45 V to 4.20 V, which a LiPo does not follow.
+A LiPo at rest is roughly 4.20 V full, 4.0 V 80 %, 3.85 V 50 %, 3.75 V 25 %, 3.70 V 10 %; below
+that it drops fast. Each half reads its battery once a minute while in use, the first time
+after idle once the battery bar is over (the lit LEDs pull the voltage down). The window takes that connection over; for USB, plug the left half in and Connect. Its
 log: `%LOCALAPPDATA%\zmk-sofle\logs\app.log`. Pages: Overview (battery,
 versions, pressed keys and active layers live), Keymap, Behaviors, Macros, Combos & layer rules,
 Device (profiles, power, typing, lighting, firmware).

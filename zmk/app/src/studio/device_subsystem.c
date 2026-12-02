@@ -75,6 +75,7 @@ zmk_studio_Response get_status(const zmk_studio_Request *req) {
     status.left.connected = true;
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
     status.left.battery_percent = zmk_battery_state_of_charge();
+    status.left.battery_millivolts = zmk_battery_millivolts();
 #endif
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -84,6 +85,10 @@ zmk_studio_Response get_status(const zmk_studio_Request *req) {
     uint8_t level = 0;
     if (zmk_split_central_get_peripheral_battery_level(0, &level) == 0) {
         status.right.battery_percent = level;
+    }
+    uint16_t millivolts = 0;
+    if (zmk_split_central_get_peripheral_battery_millivolts(0, &millivolts) == 0) {
+        status.right.battery_millivolts = millivolts;
     }
 #endif
 #endif

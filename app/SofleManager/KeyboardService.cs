@@ -25,9 +25,17 @@ public sealed class KeyboardService : IAsyncDisposable
 
     public RpcClient? Client => _client;
 
-    /// <summary>Battery levels in percent; null while unknown (not connected, right half away).</summary>
+    /// <summary>Battery levels in percent, only for the tray's bars (the firmware's percentage is a
+    /// straight line from 3.45 V to 4.20 V); null while unknown (not connected, right half away).</summary>
     public int? LeftBattery { get; private set; }
     public int? RightBattery { get; private set; }
+    /// <summary>Battery voltages in millivolts, what the app shows; null while unknown.</summary>
+    public int? LeftMillivolts { get; private set; }
+    public int? RightMillivolts { get; private set; }
+
+    /// <summary>"3.92 V", or "-" while unknown.</summary>
+    public static string Volts(int? millivolts) =>
+        millivolts is int mv ? (mv / 1000.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " V" : "-";
 
     /// <summary>Connected, disconnected or new battery levels (raised on any thread).</summary>
     public event Action? Changed;
@@ -149,6 +157,7 @@ public sealed class KeyboardService : IAsyncDisposable
         if (client == null) return;
         client.NotificationReceived -= OnNotification;
         LeftBattery = RightBattery = null;
+        LeftMillivolts = RightMillivolts = null;
         Changed?.Invoke();
         await client.DisposeAsync();
     }
@@ -159,6 +168,7 @@ public sealed class KeyboardService : IAsyncDisposable
         AppLog.Write("The keyboard disconnected");
         client.NotificationReceived -= OnNotification;
         LeftBattery = RightBattery = null;
+        LeftMillivolts = RightMillivolts = null;
         Changed?.Invoke();
         Lost?.Invoke();
         _ = client.DisposeAsync().AsTask();
@@ -189,10 +199,14 @@ public sealed class KeyboardService : IAsyncDisposable
     {
         int? left = status.Left is { BatteryPercent: > 0 } l ? (int)l.BatteryPercent : null;
         int? right = status.Right is { Connected: true, BatteryPercent: > 0 } r ? (int)r.BatteryPercent : null;
-        if (left == LeftBattery && right == RightBattery) return;
+        int? leftMv = status.Left is { BatteryMillivolts: > 0 } lm ? (int)lm.BatteryMillivolts : null;
+        int? rightMv = status.Right is { Connected: true, BatteryMillivolts: > 0 } rm ? (int)rm.BatteryMillivolts : null;
+        if (left == LeftBattery && right == RightBattery && leftMv == LeftMillivolts && rightMv == RightMillivolts) return;
         LeftBattery = left;
         RightBattery = right;
-        AppLog.Write($"Battery (status): left {left?.ToString() ?? "-"}, right {right?.ToString() ?? "-"}");
+        LeftMillivolts = leftMv;
+        RightMillivolts = rightMv;
+        AppLog.Write($"Battery (status): left {Volts(leftMv)}, right {Volts(rightMv)}");
         Changed?.Invoke();
     }
 
@@ -200,9 +214,10 @@ public sealed class KeyboardService : IAsyncDisposable
     {
         if (notification.Live?.Battery is { } battery)
         {
-            if (battery.Right) RightBattery = (int)battery.Percent;
-            else LeftBattery = (int)battery.Percent;
-            AppLog.Write($"Battery (event): {(battery.Right ? "right" : "left")} {battery.Percent}");
+            int? mv = battery.Millivolts > 0 ? (int)battery.Millivolts : null;
+            if (battery.Right) { RightBattery = (int)battery.Percent; RightMillivolts = mv; }
+            else { LeftBattery = (int)battery.Percent; LeftMillivolts = mv; }
+            AppLog.Write($"Battery (event): {(battery.Right ? "right" : "left")} {Volts(mv)}");
             Changed?.Invoke();
         }
         NotificationReceived?.Invoke(notification);

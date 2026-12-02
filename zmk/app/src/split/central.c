@@ -27,6 +27,8 @@ const struct zmk_split_transport_central *active_transport;
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
 
 static uint8_t peripheral_battery_levels[ZMK_SPLIT_CENTRAL_PERIPHERAL_COUNT] = {0};
+// Local addition: 0 while unknown.
+static uint16_t peripheral_battery_millivolts[ZMK_SPLIT_CENTRAL_PERIPHERAL_COUNT] = {0};
 
 #endif // IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
 
@@ -57,9 +59,16 @@ int zmk_split_transport_central_peripheral_event_handler(
 #endif // IS_ENABLED(CONFIG_ZMK_POINTING)
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING)
     case ZMK_SPLIT_TRANSPORT_PERIPHERAL_EVENT_TYPE_BATTERY_EVENT: {
+        if (source >= ARRAY_SIZE(peripheral_battery_levels)) {
+            return -EINVAL;
+        }
+        if (ev.data.battery_event.millivolts != ZMK_SPLIT_BATTERY_MV_UNCHANGED) {
+            peripheral_battery_millivolts[source] = ev.data.battery_event.millivolts;
+        }
         struct zmk_peripheral_battery_state_changed battery_ev = {
             .source = source,
             .state_of_charge = ev.data.battery_event.level,
+            .millivolts = peripheral_battery_millivolts[source],
         };
         peripheral_battery_levels[source] = ev.data.battery_event.level;
         return raise_zmk_peripheral_battery_state_changed(battery_ev);
@@ -160,6 +169,15 @@ int zmk_split_central_get_peripheral_battery_level(uint8_t source, uint8_t *leve
     }
 
     *level = peripheral_battery_levels[source];
+    return 0;
+}
+
+int zmk_split_central_get_peripheral_battery_millivolts(uint8_t source, uint16_t *millivolts) {
+    if (source >= ARRAY_SIZE(peripheral_battery_millivolts)) {
+        return -EINVAL;
+    }
+
+    *millivolts = peripheral_battery_millivolts[source];
     return 0;
 }
 

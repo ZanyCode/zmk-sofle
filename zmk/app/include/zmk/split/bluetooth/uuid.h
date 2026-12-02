@@ -24,3 +24,6 @@
 #define ZMK_SPLIT_BT_FIRMWARE_COMMIT_UUID ZMK_BT_SPLIT_UUID(0x00000100)
 // Local addition: device settings (zmk/device_config.h), written by the central, read back.
 #define ZMK_SPLIT_BT_DEVICE_CONFIG_UUID ZMK_BT_SPLIT_UUID(0x00000101)
+// Local addition: battery voltage (uint16 mV, little endian) and level (uint8 %), read and
+// notified with each battery reading that changes either.
+#define ZMK_SPLIT_BT_BATTERY_MV_UUID ZMK_BT_SPLIT_UUID(0x00000102)

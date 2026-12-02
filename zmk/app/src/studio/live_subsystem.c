@@ -80,16 +80,20 @@ static int live_event_mapper(const zmk_event_t *eh, zmk_studio_Notification *n) 
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
     const struct zmk_battery_state_changed *bat = as_zmk_battery_state_changed(eh);
     if (bat) {
-        *n = ZMK_RPC_NOTIFICATION(
-            live, battery, (zmk_live_Battery){.right = false, .percent = bat->state_of_charge});
+        *n = ZMK_RPC_NOTIFICATION(live, battery,
+                                  (zmk_live_Battery){.right = false,
+                                                     .percent = bat->state_of_charge,
+                                                     .millivolts = bat->millivolts});
         return 0;
     }
 
     const struct zmk_peripheral_battery_state_changed *pbat =
         as_zmk_peripheral_battery_state_changed(eh);
     if (pbat) {
-        *n = ZMK_RPC_NOTIFICATION(
-            live, battery, (zmk_live_Battery){.right = true, .percent = pbat->state_of_charge});
+        *n = ZMK_RPC_NOTIFICATION(live, battery,
+                                  (zmk_live_Battery){.right = true,
+                                                     .percent = pbat->state_of_charge,
+                                                     .millivolts = pbat->millivolts});
         return 0;
     }
 #endif

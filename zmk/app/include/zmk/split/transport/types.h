@@ -25,6 +25,8 @@ struct zmk_split_transport_status {
 typedef struct zmk_split_transport_status (*zmk_split_transport_get_status_t)(void);
 typedef int (*zmk_split_transport_set_enabled_t)(bool enabled);
 
+#define ZMK_SPLIT_BATTERY_MV_UNCHANGED 0xFFFF
+
 enum zmk_split_transport_peripheral_event_type {
     ZMK_SPLIT_TRANSPORT_PERIPHERAL_EVENT_TYPE_KEY_POSITION_EVENT,
     ZMK_SPLIT_TRANSPORT_PERIPHERAL_EVENT_TYPE_SENSOR_EVENT,
@@ -57,6 +59,9 @@ struct zmk_split_transport_peripheral_event {
 
         struct {
             uint8_t level;
+            // Local addition: 0 while unknown, ZMK_SPLIT_BATTERY_MV_UNCHANGED from a source
+            // that only knows the level (the standard Battery Service).
+            uint16_t millivolts;
         } battery_event;
     } data;
 } __packed;

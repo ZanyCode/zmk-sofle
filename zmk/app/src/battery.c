@@ -9,6 +9,7 @@
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/sensor.h>
+#include <stdlib.h>
 #include <zephyr/bluetooth/services/bas.h>
 
 #include <zephyr/logging/log.h>
@@ -26,6 +27,27 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 static uint8_t last_state_of_charge = 0;
 
 uint8_t zmk_battery_state_of_charge(void) { return last_state_of_charge; }
+
+// Local addition: the battery voltage, shown by the management app instead of the percentage.
+// A change of at least this much raises zmk_battery_state_changed even when the percentage
+// stays the same (one percent is about 7.5 mV).
+#define BATTERY_MV_REPORT_STEP 10
+
+static uint16_t last_millivolts = 0;
+static uint16_t reported_millivolts = 0;
+
+uint16_t zmk_battery_millivolts(void) { return last_millivolts; }
+
+// The battery bar (rgb_underglow.c) lights the LEDs for a few seconds when the keyboard becomes
+// active. A reading taken meanwhile sags by up to about 0.15 V, so the first one after idle
+// waits until the bar is over.
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW)
+#define BATTERY_FIRST_READING_AFTER_IDLE                                                           \
+    (zmk_device_config()->battery_bar_ms ? K_MSEC(zmk_device_config()->battery_bar_ms + 1000)     \
+                                         : K_NO_WAIT)
+#else
+#define BATTERY_FIRST_READING_AFTER_IDLE K_NO_WAIT
+#endif
 
 #if DT_HAS_CHOSEN(zmk_battery)
 static const struct device *const battery = DEVICE_DT_GET(DT_CHOSEN(zmk_battery));
@@ -69,6 +91,13 @@ static int zmk_battery_update(const struct device *battery) {
         LOG_DBG("Failed to get battery state of charge: %d", rc);
         return rc;
     }
+
+    // Local addition: the drivers compute the voltage with every fetch.
+    struct sensor_value voltage;
+    uint16_t mv = 0;
+    if (sensor_channel_get(battery, SENSOR_CHAN_GAUGE_VOLTAGE, &voltage) == 0) {
+        mv = voltage.val1 * 1000 + (voltage.val2 / 1000);
+    }
 #elif IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING_FETCH_MODE_LITHIUM_VOLTAGE)
     rc = sensor_sample_fetch_chan(battery, SENSOR_CHAN_VOLTAGE);
     if (rc != 0) {
@@ -92,11 +121,15 @@ static int zmk_battery_update(const struct device *battery) {
 #error "Not a supported reporting fetch mode"
 #endif
 
-    if (last_state_of_charge != state_of_charge.val1) {
-        last_state_of_charge = state_of_charge.val1;
+    last_millivolts = mv;
+    bool mv_moved = abs((int)mv - (int)reported_millivolts) >= BATTERY_MV_REPORT_STEP;
 
-        rc = raise_zmk_battery_state_changed(
-            (struct zmk_battery_state_changed){.state_of_charge = last_state_of_charge});
+    if (last_state_of_charge != state_of_charge.val1 || mv_moved) {
+        last_state_of_charge = state_of_charge.val1;
+        reported_millivolts = mv;
+
+        rc = raise_zmk_battery_state_changed((struct zmk_battery_state_changed){
+            .state_of_charge = last_state_of_charge, .millivolts = mv});
 
         if (rc != 0) {
             LOG_ERR("Failed to raise battery state changed event: %d", rc);
@@ -136,16 +169,16 @@ static void zmk_battery_timer(struct k_timer *timer) {
 
 K_TIMER_DEFINE(battery_timer, zmk_battery_timer, NULL);
 
-static void zmk_battery_start_reporting() {
+static void zmk_battery_start_reporting(k_timeout_t first) {
     if (device_is_ready(battery)) {
-        k_timer_start(&battery_timer, K_NO_WAIT, K_SECONDS(zmk_device_config()->battery_interval_s));
+        k_timer_start(&battery_timer, first, K_SECONDS(zmk_device_config()->battery_interval_s));
     }
 }
 
 // Local addition (device settings): restarts the readings with the interval in effect now.
 void zmk_battery_interval_changed(void) {
     if (zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE) {
-        zmk_battery_start_reporting();
+        zmk_battery_start_reporting(K_NO_WAIT);
     }
 }
 
@@ -165,7 +198,7 @@ static int zmk_battery_init(void) {
         return -ENODEV;
     }
 
-    zmk_battery_start_reporting();
+    zmk_battery_start_reporting(K_NO_WAIT);
     return 0;
 }
 
@@ -174,7 +207,7 @@ static int battery_event_listener(const zmk_event_t *eh) {
     if (as_zmk_activity_state_changed(eh)) {
         switch (zmk_activity_get_state()) {
         case ZMK_ACTIVITY_ACTIVE:
-            zmk_battery_start_reporting();
+            zmk_battery_start_reporting(BATTERY_FIRST_READING_AFTER_IDLE);
             return 0;
         case ZMK_ACTIVITY_IDLE:
         case ZMK_ACTIVITY_SLEEP:
